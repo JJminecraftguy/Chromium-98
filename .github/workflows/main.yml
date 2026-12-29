@@ -1875,43 +1875,40 @@ jobs:
 
 
           def patch_buildyacc_defines():
-              """Bison 3.x infers the header name from the source name when
-              -d is used: -o XPathGrammar.cpp implies XPathGrammar.hpp.
-              Chromium's BuildYacc wrapper (in webkit/build/port/SConscript)
-              relies on a create_h_wrapper post-step to rename .hpp to .h,
-              but if a stale .cpp survives from before that wrapper existed,
-              its include won't match the header name actually on disk.
+              """Make BuildYacc have bison write the header as <name>.h directly.
 
-              Adding --defines=${TARGETS[1]} to the bison invocation forces
-              the header to ${TARGETS[1]} (= XPathGrammar.h) directly, so no
-              rename is needed. Applies to both XPathGrammar and CSSGrammar
-              since they share the BuildYacc function."""
+              Bison 3 puts `#include "XPathGrammar.hpp"` into the generated .cpp, but the
+              original rule renames .hpp to .h (create_h_wrapper) and then deletes the
+              .hpp, so the include would dangle. Passing --defines=<target .h> in the SAME
+              command makes bison emit the .h itself (and include it by that name); the
+              wrapper and the delete are then unnecessary. The header carries its own
+              include guard.
+
+              NOTE: the command is two concatenated string literals inside one list
+              element. Inserting a separate list element (a comma) would split it into two
+              actions -- the second one literally "-o <file>", which cmd runs as a program
+              named "o" -- so the argument has to go inside the second literal."""
               rel = 'webkit/build/port/SConscript'
               if not os.path.exists(os.path.join(ROOT, rel)):
                   log('webkit/build/port/SConscript not found; skipping')
                   return
               text = read(rel)
-              marker = 'legacy-build: force --defines to .h'
+              marker = 'legacy-build: bison writes the .h directly'
               if marker in text:
-                  log('BuildYacc --defines already patched')
+                  log('BuildYacc already patched')
                   return
-
-              eol = eol_of(text)
-              # The bison rule inside BuildYacc has a line '-o ${TARGET.posix}'
               pat = re.compile(
-                  r"(\s*)(['\"])-o \$\{TARGET\.posix\}\2")
+                  r"(\['\$YACC -d -p %s \$\{SOURCES\[0\]\.posix\} ' % name \+\s*)"
+                  r"'-o \$\{TARGET\.posix\}',\s*"
+                  r"Action\(create_h_wrapper\),\s*"
+                  r"Delete\('\$\{TARGETS\[1\]\}pp'\)\]\)")
               m = pat.search(text)
               if not m:
-                  log('BuildYacc -o ${TARGET.posix} pattern not found; '
-                      'pre-build repair will handle stale cache')
-                  return
-
-              indent = m.group(1)
-              q = m.group(2)
-              insert = (indent + q + '--defines=${TARGETS[1]}' + q + ','
-                        + '  # ' + marker + eol + m.group(0))
-              save(rel, text[:m.start()] + insert + text[m.end():])
-              log('patched BuildYacc: --defines=${TARGETS[1]} before -o')
+                  raise SystemExit('PATCH FAILED: BuildYacc rule not recognised in ' + rel)
+              repl = (m.group(1) +
+                      "'--defines=${TARGETS[1].posix} -o ${TARGET.posix}'])  # " + marker)
+              save(rel, text[:m.start()] + repl + text[m.end():])
+              log('BuildYacc: bison now writes the .h directly (one command)')
 
 
 
