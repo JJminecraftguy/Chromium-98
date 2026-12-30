@@ -1837,46 +1837,37 @@ jobs:
           def patch_bison3_grammars():
               # Bison 3 migration for the two grammars.
               #  - %pure_parser + %parse-param on both (both yyparse take void*)
-              #  - %lex-param ONLY on CSSGrammar (cssyylex takes YYSTYPE*, void*);
-              #    XPathGrammar's xpathyylex takes YYSTYPE* only, so adding
-              #    %lex-param there breaks it with C2660 "does not take 2 args".
+              #  - NO %lex-param: in this tree cssyylex and xpathyylex take
+              #    only YYSTYPE* (1 arg). Adding %lex-param makes Bison 3 emit
+              #    a 2-arg lexer call -> C2660 "does not take 2 arguments".
               #  - %name-prefix -> %define api.prefix (Bison 3 removed %name-prefix)
               #  - yyerror signature gains the parse-param
               marker = 'legacy-build: Bison 3'
               specs = (
                   ('third_party/WebKit/WebCore/xml/XPathGrammar.y', 'parserParameter',
-                   False,
                    'void xpathyyerror(const char* str) { }',
                    'void xpathyyerror(void*, const char* str) { }'),
                   ('third_party/WebKit/WebCore/css/CSSGrammar.y', 'parser',
-                   True,
                    'static inline int cssyyerror(const char*) { return 1; }',
                    'static inline int cssyyerror(void*, const char*) { return 1; }'),
               )
-              for rel, param, need_lex, old_error, new_error in specs:
+              for rel, param, old_error, new_error in specs:
                   text = read(rel)
                   already = ('%parse-param { void* ' + param + ' }') in text
                   if already:
-                      # Clean up any spurious %lex-param added by earlier runs
-                      if not need_lex:
-                          pat = re.compile(
-                              r'(?m)^[ \t]*%lex-param\s*\{\s*void\s*\*\s*'
-                              + re.escape(param) + r'\s*\}[^\r\n]*\r?\n')
-                          cleaned = pat.sub('', text)
-                          if cleaned != text:
-                              save(rel, cleaned)
-                              log('%s: removed %%lex-param (lexer is 1-arg)' % rel)
+                      # Strip any spurious %lex-param added by earlier runs
+                      pat = re.compile(
+                          r'(?m)^[ \t]*%lex-param\s*\{\s*void\s*\*\s*'
+                          + re.escape(param) + r'\s*\}[^\r\n]*\r?\n')
+                      cleaned = pat.sub('', text)
+                      if cleaned != text:
+                          save(rel, cleaned)
+                          log('%s: removed %%lex-param (lexer is 1-arg)' % rel)
                       continue
                   eol = eol_of(text)
-                  if need_lex:
-                      replacement = ('%pure_parser' + eol
-                                     + '%parse-param { void* ' + param + ' }' + eol
-                                     + '%lex-param { void* ' + param + ' }'
-                                     + ' /* ' + marker + ' */')
-                  else:
-                      replacement = ('%pure_parser' + eol
-                                     + '%parse-param { void* ' + param + ' }'
-                                     + ' /* ' + marker + ' */')
+                  replacement = ('%pure_parser' + eol
+                                 + '%parse-param { void* ' + param + ' }'
+                                 + ' /* ' + marker + ' */')
                   new, n = re.subn(r'(?m)^%pure_parser[ \t]*(?=\r?$)',
                                    replacement, text, count=1)
                   if n != 1:
@@ -1890,8 +1881,7 @@ jobs:
                   if p:
                       log('%s: %d %%name-prefix -> %%define api.prefix' % (rel, p))
                   save(rel, new)
-                  log('%s: Bison 3 %%parse-param { void* %s }%s'
-                      % (rel, param, ', %lex-param' if need_lex else ''))
+                  log('%s: Bison 3 %%parse-param { void* %s }' % (rel, param))
 
 
           def patch_css_grammar_actions():
