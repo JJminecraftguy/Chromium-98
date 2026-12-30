@@ -430,7 +430,7 @@ jobs:
 
           # External dependencies
           Link "$cr\googleurl"          "$ws\src\googleurl"
-          Link "$cr\breakpad"           "$ws\src\breakpad"
+          Link "$cr\breakpad\src"       "$ws\src\breakpad\src\src"
           Link "$cr\v8"                 "$ws\src\v8"
           Link "$cr\testing\gtest"      "$ws\src\testing\gtest"
           Link "$cr\third_party\icu38"  "$ws\src\third_party\icu38"
