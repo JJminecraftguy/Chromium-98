@@ -32,7 +32,7 @@ env:
   MSVC_VERSION: "14.00.50727.762"
   TOOLCHAIN_CACHE_KEY: toolchain-v4
   BISON_VERSION: "2.5.26"
-  DEPS_CACHE_KEY: deps-v5
+  DEPS_CACHE_KEY: deps-v6
 
 jobs:
   build:
@@ -2792,6 +2792,14 @@ jobs:
           name: legacy-patches
           path: legacy-patches/
           if-no-files-found: warn
+
+      - name: Configure temporary directory
+        shell: powershell
+        run: |
+          $temp = "$env:GITHUB_WORKSPACE\scons-temp"
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
       
       # ── Build ──────────────────────────────────────────────────────────────
       - name: Restore incremental build cache
