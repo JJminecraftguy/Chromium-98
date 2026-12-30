@@ -2837,7 +2837,22 @@ jobs:
 
           Copy-Item -Path "$source\*" -Destination $destination -Recurse -Force
 
-          Write-Host "Copied Chromium theme assets into google_chrome."
+          # Create empty placeholder files for missing distributor logos.
+          $placeholderFiles = @(
+              "distributor_logo.png",
+              "distributor_logo_light.png"
+          )
+
+          foreach ($file in $placeholderFiles) {
+              $path = Join-Path $destination $file
+
+              if (!(Test-Path $path)) {
+                  New-Item -ItemType File -Path $path -Force | Out-Null
+                  Write-Host "Created empty placeholder: $path"
+              }
+          }
+
+          Write-Host "Google Chrome theme directory contents:"
           Get-ChildItem $destination -Recurse -File |
               Select-Object -ExpandProperty FullName
       
