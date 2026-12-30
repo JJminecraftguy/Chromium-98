@@ -2849,22 +2849,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh cache delete "${{ steps.build-cache.outputs.cache-matched-key }}" --repo "${{ github.repository }}"
-
-      # Bison runs inside SCons with a minimal environment and several grammars at
-      # once. This reproduces both outside SCons and prints bison's own stderr and
-      # exit code, which the SCons log (just "Error <n>") does not show.
-      - name: Find XPathGrammar rule
-        run: |
-          Write-Host "=== XPathGrammar references in SCons files:"
-          Get-ChildItem chromium -Recurse -Include SConscript,SConscript.*,*.scons -ErrorAction SilentlyContinue |
-            Select-String -Pattern "XPathGrammar" -SimpleMatch -Context 4,4 |
-            ForEach-Object {
-              Write-Host ""
-              Write-Host "FILE: $($_.Path):$($_.LineNumber)"
-              $_.Context.PreContext | ForEach-Object { Write-Host "  |$_" }
-              Write-Host "> |$($_.Line)"
-              $_.Context.PostContext | ForEach-Object { Write-Host "  |$_" }
-            }
               
       - name: Build Chromium
         run: |
