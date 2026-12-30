@@ -469,6 +469,36 @@ jobs:
                        -Value 'Test fonts are not shipped in this Chromium revision.'
             Write-Host "created placeholder directory $fontsDir"
           }
+
+          $crtRoot = "$env:MSVC_ROOT\crt"
+          $crtObjDir = "$crtRoot\src\intel\mt_lib"
+          New-Item -ItemType Directory -Force -Path $crtObjDir | Out-Null
+
+          $memsetSrc = Join-Path $env:RUNNER_TEMP 'memset_stub.c'
+          @'
+          /* Stub memset for mini_installer. The real CRT memset.obj is not
+             shipped in the setup-msvc toolchain; mini_installer only needs a
+             working memset, not a fast one. */
+          void* __cdecl memset(void* dst, int c, unsigned int n) {
+              unsigned char* p = (unsigned char*)dst;
+              while (n--) *p++ = (unsigned char)c;
+              return dst;
+          }
+          '@ | Set-Content -Path $memsetSrc -Encoding ASCII
+
+          if (-not (Test-Path "$crtObjDir\memset.obj")) {
+            & cl.exe /nologo /c /GS- /Gs- /O1 /MT /Fo"$crtObjDir\memset.obj" $memsetSrc
+            if ($LASTEXITCODE -ne 0) { throw "stub memset.obj compile failed" }
+            Write-Host "created stub memset.obj at $crtObjDir"
+          }
+          if (-not (Test-Path "$crtObjDir\P4_memset.obj")) {
+            Copy-Item "$crtObjDir\memset.obj" "$crtObjDir\P4_memset.obj" -Force
+            Write-Host "copied stub to P4_memset.obj"
+          }
+
+          # The SConscript uses $VISUAL_STUDIO/VC/crt/src/intel/mt_lib.
+          # Junction the VC dir so that path resolves to $MSVC_ROOT\crt.
+          Link "$vc\crt" $crtRoot
           
           # Diagnostic -- if this list is tiny, more headers may need supplying.
           $present = Get-ChildItem $wtkBindings -File -ErrorAction SilentlyContinue |
@@ -3100,13 +3130,47 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Upload binaries
-        if: success()
+      # ── Artifact 1: clean/minimal — just the runnable browser ──────────────
+      - name: Upload binaries (clean)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: chrome-0.2-win32-debug
+          name: chrome-0.2-win32-debug-clean
           path: |
-            chromium/build/Hammer/**/chrome.exe
-            chromium/build/Hammer/**/chrome.dll
+            chromium/build/Hammer/chrome.exe
+            chromium/build/Hammer/chrome.dll
             chromium/build/Hammer/**/*.pak
           if-no-files-found: warn
+          retention-days: 14
+
+      # ── Artifact 2: everything SCons installed under Hammer/ ───────────────
+      - name: Upload binaries (full output folder)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-0.2-win32-debug-full
+          path: |
+            chromium/build/Hammer/**
+            !chromium/build/Hammer/**/*.obj
+            !chromium/build/Hammer/**/*.exp
+            !chromium/build/Hammer/**/*.ilk
+            !chromium/build/Hammer/**/*.res
+            !chromium/build/Hammer/**/*.manifest
+            !chromium/build/Hammer/**/*.sconsign*
+          if-no-files-found: warn
+          retention-days: 14
+          compression-level: 6
+
+      # ── Artifact 3: the installer / setup exe only ─────────────────────────
+      - name: Upload installer (setup exe)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-0.2-win32-debug-setup
+          path: |
+            chromium/build/Hammer/mini_installer.exe
+            chromium/build/Hammer/**/mini_installer.exe
+            chromium/build/Hammer/installer/**
+            chromium/build/Hammer/**/chrome_installer*.exe
+          if-no-files-found: warn
+          retention-days: 14
