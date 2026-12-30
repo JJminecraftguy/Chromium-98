@@ -1874,6 +1874,43 @@ jobs:
                   log('%s: Bison 3 %%parse-param { void* %s }' % (rel, param))
 
 
+              def patch_css_grammar_actions():
+              """Three `unary_term` productions in CSSGrammar.y end in a bare
+              expression statement without a trailing semicolon:
+
+                  { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_DIMENSION }
+
+              Bison 3 pastes the action verbatim into `case N: ... break;` of its
+              switch, and MSVC reports C2143 `missing ';' before '}'` at the closing
+              brace. Bison 2.3's generated layout tolerated it. Add the semicolons;
+              the anchors include the `$$.unit = ...` text so nothing else in the
+              file can match."""
+              rel = 'third_party/WebKit/WebCore/css/CSSGrammar.y'
+              text = read(rel)
+              marker = 'legacy-build: missing semicolon in unary_term action'
+              if marker in text:
+                  log('CSSGrammar.y unary_term semicolons already present')
+                  return
+
+              fixes = (
+                  ('$$.unit = CSSPrimitiveValue::CSS_DIMENSION }',
+                   '$$.unit = CSSPrimitiveValue::CSS_DIMENSION; }'),      # 2 occurrences
+                  ('$$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE }',
+                   '$$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE; }'),  # 1 occurrence
+              )
+              total = 0
+              for old, new in fixes:
+                  n = text.count(old)
+                  if n == 0:
+                      if new in text:
+                          continue           # already fixed
+                      raise SystemExit('PATCH FAILED: CSSGrammar.y anchor %r not found' % old)
+                  text = text.replace(old, new)
+                  total += n
+              save(rel, text)
+              log('CSSGrammar.y: %d unary_term action(s) given a trailing semicolon' % total)      
+
+          
           def patch_buildyacc_defines():
               """Make BuildYacc have bison write the header as <name>.h directly.
 
@@ -2713,6 +2750,7 @@ jobs:
               patch_make_names_gcc()
               patch_make_css_file_arrays()
               patch_bison3_grammars()
+              patch_css_grammar_actions()
               patch_buildyacc_defines()
               patch_sqlite_relocated()
               patch_webkit_source_lists()
