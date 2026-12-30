@@ -2886,7 +2886,35 @@ jobs:
           Write-Host "Google Chrome theme directory contents:"
           Get-ChildItem $destination -Recurse -File |
               Select-Object -ExpandProperty FullName
-      
+
+      - name: Diagnose Breakpad library
+        shell: pwsh
+        run: |
+          $repo = "$env:GITHUB_WORKSPACE\chromium"
+          $breakpad = "$repo\breakpad"
+          $build = "$repo\build"
+
+          Write-Host "=== Breakpad source directories ==="
+          Get-ChildItem "$breakpad\src" -Directory |
+              Select-Object -ExpandProperty FullName
+
+          Write-Host "=== Breakpad handler sources ==="
+          Get-ChildItem "$breakpad\src" -Recurse -File |
+              Where-Object {
+                  $_.Name -match 'handler|exception_handler' -and
+                  $_.Extension -in '.cc', '.cpp', '.h'
+              } |
+              Select-Object -ExpandProperty FullName
+
+          Write-Host "=== Existing Breakpad libraries ==="
+          Get-ChildItem $repo -Recurse -File -Filter "*breakpad*.lib" |
+              Select-Object -ExpandProperty FullName
+
+          Write-Host "=== SCons references ==="
+          Get-ChildItem $build -Recurse -File -Include "SConscript*","*.py" |
+              Select-String -Pattern "breakpad_handler|BREAKPAD_DIR" |
+              Select-Object Path, LineNumber, Line
+          
       - name: Build Chromium
         run: |
           $ErrorActionPreference = 'Continue'
