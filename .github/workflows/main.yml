@@ -492,8 +492,17 @@ jobs:
             Write-Host "created stub memset.obj at $crtObjDir"
           }
           if (-not (Test-Path "$crtObjDir\P4_memset.obj")) {
-            Copy-Item "$crtObjDir\memset.obj" "$crtObjDir\P4_memset.obj" -Force
-            Write-Host "copied stub to P4_memset.obj"
+            $p4Src = Join-Path $env:RUNNER_TEMP 'p4_memset_empty.c'
+            @'
+          /* Placeholder for the SSE2 memset.obj the mini_installer
+             SConscript lists. Intentionally provides no _memset; the real
+             memset comes from memset.obj. One dummy symbol keeps the .obj
+             non-empty so SCons/CL accept it. */
+          int __legacy_p4_memset_placeholder = 0;
+          '@ | Set-Content -Path $p4Src -Encoding ASCII
+            & cl.exe /nologo /c /GS- /Gs- /O1 /MT /Fo"$crtObjDir\P4_memset.obj" $p4Src
+            if ($LASTEXITCODE -ne 0) { throw "empty P4_memset.obj compile failed" }
+            Write-Host "created empty P4_memset.obj (no _memset)"
           }
 
           # The SConscript uses $VISUAL_STUDIO/VC/crt/src/intel/mt_lib.
