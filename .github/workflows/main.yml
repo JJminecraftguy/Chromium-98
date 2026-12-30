@@ -2914,6 +2914,20 @@ jobs:
           Get-ChildItem $build -Recurse -File -Include "SConscript*","*.py" |
               Select-String -Pattern "breakpad_handler|BREAKPAD_DIR" |
               Select-Object Path, LineNumber, Line
+
+      - name: Remove stale linker files
+        shell: pwsh
+        run: |
+          $repo = "$env:GITHUB_WORKSPACE\chromium"
+
+          $files = @(Get-ChildItem -Path $repo -Filter "*.lnk" -File -Recurse -Force)
+
+          foreach ($file in $files) {
+              Remove-Item -LiteralPath $file.FullName -Force
+              Write-Host "Deleted: $($file.FullName)"
+          }
+
+          Write-Host "Removed $($files.Count) .lnk file(s) from the Chromium tree."
           
       - name: Build Chromium
         run: |
