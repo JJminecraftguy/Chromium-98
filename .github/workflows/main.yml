@@ -2781,6 +2781,7 @@ jobs:
               patch_make_names_gcc()
               patch_make_css_file_arrays()
               patch_bison3_grammars()
+              patch_xpath_parser_call()
               patch_css_grammar_actions()
               patch_buildyacc_defines()
               patch_sqlite_relocated()
