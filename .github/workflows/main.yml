@@ -2825,10 +2825,11 @@ jobs:
       - name: Copy Chromium theme assets and branding
         shell: pwsh
         run: |
-          $theme = "$env:GITHUB_WORKSPACE\chromium\chrome\app\theme"
+          $repo = "$env:GITHUB_WORKSPACE\chromium"
+          $theme = Join-Path $repo "chrome\app\theme"
           $source = Join-Path $theme "chromium"
           $destination = Join-Path $theme "google_chrome"
-          $chrome = "$env:GITHUB_WORKSPACE\chromium\chrome"
+          $chrome = Join-Path $repo "chrome"
 
           if (!(Test-Path $source -PathType Container)) {
               throw "Chromium theme directory not found: $source"
@@ -2838,6 +2839,17 @@ jobs:
 
           # Copy Chromium theme assets into the Google Chrome theme directory.
           Copy-Item -Path "$source\*" -Destination $destination -Recurse -Force
+
+          # Rename chromium.ico to chrome.ico for the Google Chrome resources.
+          $chromiumIcon = Join-Path $source "chromium.ico"
+          $chromeIcon = Join-Path $destination "chrome.ico"
+
+          if (Test-Path $chromiumIcon -PathType Leaf) {
+              Copy-Item -Path $chromiumIcon -Destination $chromeIcon -Force
+              Write-Host "Copied chromium.ico as google_chrome\chrome.ico"
+          } else {
+              throw "Source icon not found: $chromiumIcon"
+          }
 
           # Create empty placeholders for missing distributor logos.
           $placeholderFiles = @(
@@ -2854,17 +2866,23 @@ jobs:
               }
           }
 
-          # Copy BRANDING to chrome\BRANDING, where SCons expects it.
+          # Copy BRANDING to both locations expected by the build.
           $brandingSource = Join-Path $source "BRANDING"
-          $brandingDestination = Join-Path $chrome "BRANDING"
 
           if (!(Test-Path $brandingSource -PathType Leaf)) {
               throw "BRANDING file not found: $brandingSource"
           }
 
-          Copy-Item -Path $brandingSource -Destination $brandingDestination -Force
+          $brandingDestinations = @(
+              (Join-Path $chrome "BRANDING"),
+              (Join-Path $repo "BRANDING")
+          )
 
-          Write-Host "Copied BRANDING to: $brandingDestination"
+          foreach ($path in $brandingDestinations) {
+              Copy-Item -Path $brandingSource -Destination $path -Force
+              Write-Host "Copied BRANDING to: $path"
+          }
+
           Write-Host "Google Chrome theme directory contents:"
           Get-ChildItem $destination -Recurse -File |
               Select-Object -ExpandProperty FullName
