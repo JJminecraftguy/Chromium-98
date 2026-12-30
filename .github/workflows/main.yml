@@ -926,6 +926,14 @@ jobs:
             RECT  rgrect[6];
           } TITLEBARINFOEX, *PTITLEBARINFOEX, *LPTITLEBARINFOEX;
           #endif
+          // ATL 8.0 SP1 (widberg/msvc8.0) does not define PROP_ENTRY_TYPE
+          // (added in ATL 7.1). Chromium 0.2's IConnectionPointImpl property
+          // maps use it. Alias the 4-arg form to the 3-arg PROP_ENTRY that
+          // this ATL does provide. The alias is textual, so PROP_ENTRY only
+          // needs to be defined at the USE site (after <atlcom.h>), not here.
+          #ifndef PROP_ENTRY_TYPE
+          #define PROP_ENTRY_TYPE(desc, dispid, clsid, vt) PROP_ENTRY(desc, dispid, clsid)
+          #endif
           #endif  // LEGACY_SDK_COMPAT_H_
           '''
 
