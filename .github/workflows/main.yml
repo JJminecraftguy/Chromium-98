@@ -2178,6 +2178,52 @@ jobs:
               save(rel, text)
 
 
+          def patch_rlz_prebuilt():
+              # The public Chromium checkout does not ship the Google-internal
+              # prebuilt rlz binaries (rlz/binaries/rlz.dll and rlz_dll.pdb).
+              # rlz/SConscript installs them unconditionally, so the build fails
+              # with "Source `Hammer\rlz\binaries\rlz.dll' not found". rlz.cc
+              # loads rlz.dll dynamically and no-ops when it is absent, so only
+              # install the binaries when they actually exist. chrome/SConscript
+              # also lists '$TARGET_ROOT/rlz.dll' in chrome.exe's Requires list;
+              # drop that entry too because the file will never be created.
+              rel = 'rlz/SConscript'
+              if not os.path.exists(os.path.join(ROOT, rel)):
+                  log('rlz/SConscript not found; skipping')
+                  return
+              text = read(rel)
+              marker = 'legacy-build: rlz binaries are optional'
+              if marker not in text:
+                  pat = re.compile(
+                      r"env\.Install\(\s*'\$TARGET_ROOT'\s*,\s*\[[^\]]*\]\s*\)")
+                  m = pat.search(text)
+                  if not m:
+                      raise SystemExit('PATCH FAILED: rlz/SConscript Install rule not found')
+                  eol = eol_of(text)
+                  replacement = eol.join([
+                      '# ' + marker,
+                      '# The public checkout has no prebuilt rlz.dll / rlz_dll.pdb;',
+                      '# rlz.cc loads the DLL dynamically and no-ops if it is absent.',
+                      "_rlz_binaries = [f for f in ('binaries/rlz.dll',",
+                      "                             'binaries/rlz_dll.pdb')",
+                      "                 if File(f).exists()]",
+                      "if _rlz_binaries:",
+                      "  env.Install('$TARGET_ROOT', _rlz_binaries)",
+                  ])
+                  save(rel, text[:m.start()] + replacement + text[m.end():])
+                  log('rlz/SConscript: install rlz binaries only when present')
+
+              rel = 'chrome/SConscript'
+              text = read(rel)
+              pat = re.compile(r"(?m)^[ \t]*'\$TARGET_ROOT/rlz\.dll',[ \t]*\r?\n")
+              new, n = pat.subn('', text)
+              if n:
+                  save(rel, new)
+                  log('chrome/SConscript: removed %d $TARGET_ROOT/rlz.dll Requires entry' % n)
+              else:
+                  log('chrome/SConscript: no $TARGET_ROOT/rlz.dll entry to remove')
+          
+
           def patch_scons_v8():
               rel = 'build/SConscript.v8'
               text = read(rel)
@@ -2797,6 +2843,7 @@ jobs:
               patch_link_port_lib()
               patch_port_sconscript_sources()
               patch_scons_main()
+              patch_rlz_prebuilt()
               patch_scons_v8()
               patch_scons_platform()
               patch_scons_tempfile_close()
