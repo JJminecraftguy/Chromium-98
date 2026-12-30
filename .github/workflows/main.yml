@@ -2821,7 +2821,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh cache delete "${{ steps.build-cache.outputs.cache-matched-key }}" --repo "${{ github.repository }}"
-              
+
+      - name: Copy Chromium theme assets to Google Chrome theme
+        shell: pwsh
+        run: |
+          $theme = "$env:GITHUB_WORKSPACE\chromium\chrome\app\theme"
+          $source = Join-Path $theme "chromium"
+          $destination = Join-Path $theme "google_chrome"
+
+          if (!(Test-Path $source -PathType Container)) {
+              throw "Chromium theme directory not found: $source"
+          }
+
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+
+          Copy-Item -Path "$source\*" -Destination $destination -Recurse -Force
+
+          Write-Host "Copied Chromium theme assets into google_chrome."
+          Get-ChildItem $destination -Recurse -File |
+              Select-Object -ExpandProperty FullName
+      
       - name: Build Chromium
         run: |
           $ErrorActionPreference = 'Continue'
