@@ -583,31 +583,6 @@ jobs:
           "MSVC_ATLMFC_ROOT=$atl"            | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           'VSINSTALLDIR=C:\Program Files\Microsoft Visual Studio 8' | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Locate offsetForPositionForComplexText
-        run: |
-          $root = "$env:GITHUB_WORKSPACE\chromium"
-          Write-Host "=== files that mention offsetForPositionForComplexText"
-          Get-ChildItem $root -Recurse -Include *.cpp,*.cc,*.h,*.mm -ErrorAction SilentlyContinue |
-            Select-String -Pattern "offsetForPositionForComplexText" |
-            Select-Object -ExpandProperty Path -Unique |
-            ForEach-Object { Write-Host "  $_" }
-
-          Write-Host ""
-          Write-Host "=== GraphicsContextPrivate.cpp anywhere in webkit/"
-          Get-ChildItem "$root\webkit" -Recurse -Filter "GraphicsContextPrivate.cpp" -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "  $($_.FullName)" }
-
-          Write-Host ""
-          Write-Host "=== is GraphicsContextPrivate.cpp in any SConscript"
-          Get-ChildItem "$root" -Recurse -Filter "SConscript*" -ErrorAction SilentlyContinue |
-            Select-String -Pattern "GraphicsContextPrivate" -SimpleMatch |
-            Select-Object Filename, LineNumber, Line
-
-          Write-Host ""
-          Write-Host "=== win32 font sources in webkit/port"
-          Get-ChildItem "$root\webkit\port\platform\graphics" -Filter "*Font*Win*.cpp" -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "  $($_.Name)" }
-
       # ── Source patches: build for legacy Windows without the Vista SDK ─────
       #  * _WIN32_WINNT / WINVER 0x0600 -> 0x0501, Vista SDK search paths removed
       #  * dwmapi.h  -> run-time loading shim (no dwmapi.lib / import)
@@ -2817,17 +2792,6 @@ jobs:
           name: legacy-patches
           path: legacy-patches/
           if-no-files-found: warn
-
-      - name: Locate CSSParser::lex definitions
-        run: |
-          $root = "$env:GITHUB_WORKSPACE\chromium"
-          Write-Host "=== CSSParser::lex declarations/definitions"
-          Get-ChildItem "$root\third_party\WebKit\WebCore\css" -Include *.cpp,*.h,*.y -Recurse |
-            Select-String -Pattern 'CSSParser::lex\s*\(' | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
-          Write-Host "=== does CSSParser.cpp define lex() (0-arg)?"
-          Select-String -Path "$root\third_party\WebKit\WebCore\css\CSSParser.cpp" -Pattern 'int\s+CSSParser::lex\s*\(\s*\)' -SimpleMatch:$false
-          Write-Host "=== does CSSGrammar.y epilogue define CSSParser::lex?"
-          Select-String -Path "$root\third_party\WebKit\WebCore\css\CSSGrammar.y" -Pattern 'CSSParser::lex\s*\('
       
       # ── Build ──────────────────────────────────────────────────────────────
       - name: Restore incremental build cache
