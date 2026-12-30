@@ -2822,12 +2822,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh cache delete "${{ steps.build-cache.outputs.cache-matched-key }}" --repo "${{ github.repository }}"
 
-      - name: Copy Chromium theme assets to Google Chrome theme
+      - name: Copy Chromium theme assets and branding
         shell: pwsh
         run: |
           $theme = "$env:GITHUB_WORKSPACE\chromium\chrome\app\theme"
           $source = Join-Path $theme "chromium"
           $destination = Join-Path $theme "google_chrome"
+          $chrome = "$env:GITHUB_WORKSPACE\chromium\chrome"
 
           if (!(Test-Path $source -PathType Container)) {
               throw "Chromium theme directory not found: $source"
@@ -2835,9 +2836,10 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $destination | Out-Null
 
+          # Copy Chromium theme assets into the Google Chrome theme directory.
           Copy-Item -Path "$source\*" -Destination $destination -Recurse -Force
 
-          # Create empty placeholder files for missing distributor logos.
+          # Create empty placeholders for missing distributor logos.
           $placeholderFiles = @(
               "distributor_logo.png",
               "distributor_logo_light.png"
@@ -2852,6 +2854,17 @@ jobs:
               }
           }
 
+          # Copy BRANDING to chrome\BRANDING, where SCons expects it.
+          $brandingSource = Join-Path $source "BRANDING"
+          $brandingDestination = Join-Path $chrome "BRANDING"
+
+          if (!(Test-Path $brandingSource -PathType Leaf)) {
+              throw "BRANDING file not found: $brandingSource"
+          }
+
+          Copy-Item -Path $brandingSource -Destination $brandingDestination -Force
+
+          Write-Host "Copied BRANDING to: $brandingDestination"
           Write-Host "Google Chrome theme directory contents:"
           Get-ChildItem $destination -Recurse -File |
               Select-Object -ExpandProperty FullName
