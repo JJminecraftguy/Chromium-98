@@ -2480,7 +2480,7 @@ jobs:
               r'|TITLEBARINFOEX|WM_GETTITLEBARINFOEX'
               r'|MUI_LANGUAGE_(?:ID|NAME)'
               r'|MAPVK_(?:VK_TO_VSC|VSC_TO_VK|VK_TO_CHAR|VSC_TO_VK_EX|VK_TO_VSC_EX)'
-              r'|AI_ADDRCONFIG|SPI_GETCLEARTYPE|VariantChangeType)\b')
+              r'|AI_ADDRCONFIG|SPI_GETCLEARTYPE|VariantChangeType|PROP_ENTRY_TYPE)\b')
 
           def add_include_after_last(text, line):
               eol = eol_of(text)
