@@ -1884,6 +1884,27 @@ jobs:
                   log('%s: Bison 3 %%parse-param { void* %s }' % (rel, param))
 
 
+          def patch_xpath_parser_call():
+              """Bison 3's generated header also declares `int xpathyyparse(void*)`, and
+              XPathParser.cpp includes that header INSIDE namespace WebCore::XPath (Bison
+              2.3's header held only the token/union definitions). The call in
+              Parser::parseStatement then binds to the namespaced declaration, which has no
+              definition (the generated parser is defined at global scope), so the link
+              fails with an unresolved WebCore::XPath::xpathyyparse. XPathParser.cpp already
+              declares the global function on line 40; call that one explicitly."""
+              rel = 'third_party/WebKit/WebCore/xml/XPathParser.cpp'
+              text = read(rel)
+              if re.search(r'::xpathyyparse\(this\)', text):
+                  log('XPathParser.cpp already calls ::xpathyyparse')
+                  return
+              new, n = re.subn(r'(?<![:\w])xpathyyparse\(this\)', '::xpathyyparse(this)', text)
+              if n != 1:
+                  raise SystemExit('PATCH FAILED: expected exactly one xpathyyparse(this) call '
+                                   'in %s, found %d' % (rel, n))
+              save(rel, new)
+              log('XPathParser.cpp: call ::xpathyyparse(this) (global parser)')
+          
+
           def patch_css_grammar_actions():
               """Three `unary_term` productions in CSSGrammar.y end in a bare
               expression statement without a trailing semicolon:
