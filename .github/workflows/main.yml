@@ -2887,6 +2887,22 @@ jobs:
           Get-ChildItem $destination -Recurse -File |
               Select-Object -ExpandProperty FullName
 
+      - name: Stage Chrome VERSION file
+        shell: pwsh
+        run: |
+          $repo = "$env:GITHUB_WORKSPACE\chromium"
+          $source = Join-Path $repo "chrome\VERSION"
+          $destination = Join-Path $repo "build\VERSION"
+
+          if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
+              throw "Chrome VERSION file not found: $source"
+          }
+
+          Copy-Item -LiteralPath $source -Destination $destination -Force
+
+          Write-Host "Staged VERSION file:"
+          Get-Content -LiteralPath $destination
+          
       - name: Diagnose Breakpad library
         shell: pwsh
         run: |
