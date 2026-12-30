@@ -2233,33 +2233,28 @@ jobs:
 
 
           def patch_disable_c4005():
-              """MSVC warning C4005 (macro redefinition) fires when base/logging.h
-              and WTF/Assertions.h both define LOG with different signatures, which
-              happens in test_shell unittests that include both headers. Under /WX
-              (warnings as errors) it becomes C2220 and stops the compile. Add
-              /wd4005 alongside the existing /wd4503 /wd4819 so the redefinition is
-              silent; last definition wins, which is what would happen without /WX.
-              """
-              # Skip if already patched anywhere in the tree
-              for rel in build_files():
-                  t = read(rel)
-                  if '/wd4005' in t or "'/wd4005'" in t or '"/wd4005"' in t:
-                      log('/wd4005 already present in %s' % rel)
-                      return
-              # Find the existing warning-disable anchor and append ours after it
-              for rel in build_files():
-                  text = read(rel)
-                  for anchor in ("'/wd4819'", '"/wd4819"',
-                                 "'/wd4503'", '"/wd4503"'):
-                      if anchor in text:
-                          quote = anchor[0]
-                          new_arg = quote + '/wd4005' + quote
-                          new = text.replace(anchor, anchor + ', ' + new_arg, 1)
-                          if save(rel, new):
-                              log('%s: added /wd4005 (disable macro redefinition '
-                                  'warning)' % rel)
-                              return
-              raise SystemExit('PATCH FAILED: no /wd4819 anchor found for /wd4005')
+              # MSVC C4005 ("LOG": macro redefinition) fires when base/logging.h
+              # and WTF/Assertions.h both define LOG. Under /WX it becomes C2220.
+              # The base environment in build/SConscript.main is the only place
+              # that reaches every target (base, chrome, webkit, test_shell),
+              # so insert /wd4005 there, immediately after /wd4819.
+              rel = 'build/SConscript.main'
+              text = read(rel)
+              if '/wd4005' in text:
+                  log('%s: /wd4005 already present' % rel)
+                  return
+              pat = re.compile(
+                  r"(?m)^([ \t]*)(['\"])/wd4819\2(,?)[ \t]*\r?$")
+              new, n = pat.subn(
+                  lambda m: (m.group(1) + m.group(2) + '/wd4819' + m.group(2)
+                             + (m.group(3) or ',') + '\n'
+                             + m.group(1) + m.group(2) + '/wd4005' + m.group(2) + ','),
+                  text)
+              if n == 0:
+                  raise SystemExit(
+                      'PATCH FAILED: /wd4819 not found in build/SConscript.main')
+              save(rel, new)
+              log('build/SConscript.main: added /wd4005 on %d line(s)' % n)
           
 
           def patch_scons_v8():
@@ -2882,6 +2877,7 @@ jobs:
               patch_port_sconscript_sources()
               patch_scons_main()
               patch_rlz_prebuilt()
+              patch_disable_c4005()
               patch_scons_v8()
               patch_scons_platform()
               patch_scons_tempfile_close()
