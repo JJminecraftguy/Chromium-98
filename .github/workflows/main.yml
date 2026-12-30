@@ -2482,7 +2482,13 @@ jobs:
               r'|MAPVK_(?:VK_TO_VSC|VSC_TO_VK|VK_TO_CHAR|VSC_TO_VK_EX|VK_TO_VSC_EX)'
               r'|AI_ADDRCONFIG|SPI_GETCLEARTYPE|VariantChangeType|PROP_ENTRY_TYPE)\b')
 
-          def add_include_after_last(text, line):
+          def add_include_after_last(text, line, ignore_depth=False):
+              """Insert `line` after the last `#include` in `text`.
+              `ignore_depth=False` (default, .cc/.cpp): only top-level includes
+              count (depth 0, outside any #if/#endif block).
+              `ignore_depth=True` (.h files): insert after the last #include
+              anywhere in the file, which handles headers wrapped in a
+              #ifndef/#define/#endif guard."""
               eol = eol_of(text)
               lines = text.split(eol)
               depth = 0
@@ -2493,7 +2499,7 @@ jobs:
                       depth += 1
                   elif re.match(r'#\s*endif', t):
                       depth -= 1
-                  elif re.match(r'#\s*include', t) and depth == 0:
+                  elif re.match(r'#\s*include', t) and (ignore_depth or depth == 0):
                       last = i
               if last is None:
                   return None
@@ -2503,19 +2509,25 @@ jobs:
 
           def patch_vista_users():
               """Make every translation unit that names a Vista-only SDK symbol include the
-              legacy fallback definitions (after its normal includes)."""
+              legacy fallback definitions (after its normal includes). Headers that use
+              Vista symbols need the include too: chrome_test_control.h's property map
+              uses PROP_ENTRY_TYPE, which this ATL 8.0 SP1 doesn't define, and the .cc
+              that includes the header never sees the symbol before the header's own
+              #ifndef guard opens."""
               patched = []
               for top in ('base', 'chrome', 'net', 'sandbox', 'webkit'):
                   for dp, dn, fn in os.walk(os.path.join(ROOT, top)):
                       dn[:] = [d for d in dn if d != 'third_party']
                       for f in fn:
-                          if not f.endswith(('.cc', '.cpp')):
+                          if not f.endswith(('.cc', '.cpp', '.h')):
                               continue
                           rel = os.path.relpath(os.path.join(dp, f), ROOT)
                           text = read(rel)
                           if COMPAT_INCLUDE in text or not VISTA_RE.search(text):
                               continue
-                          new = add_include_after_last(text, COMPAT_INCLUDE)
+                          new = add_include_after_last(
+                              text, COMPAT_INCLUDE,
+                              ignore_depth=rel.endswith('.h'))
                           if new is None:
                               raise SystemExit('PATCH FAILED: no #include in %s' % rel)
                           save(rel, new)
@@ -2524,7 +2536,7 @@ jobs:
               for p in patched:
                   log('    ' + p)
 
-
+          
           def patch_vista_sdk_error():
               """Chromium 0.2 has hard #error guards that refuse to build without
               the Vista SDK. The #error directive may span multiple physical lines
