@@ -462,6 +462,14 @@ jobs:
             Write-Host "create-config.sh not found at $configScript; using fallback list"
           }
 
+          $fontsDir = "$cr\webkit\tools\test_shell\resources\fonts"
+          if (-not (Test-Path $fontsDir)) {
+            New-Item -ItemType Directory -Force -Path $fontsDir | Out-Null
+            Set-Content -Path (Join-Path $fontsDir 'PLACEHOLDER.txt') `
+                       -Value 'Test fonts are not shipped in this Chromium revision.'
+            Write-Host "created placeholder directory $fontsDir"
+          }
+          
           # Diagnostic -- if this list is tiny, more headers may need supplying.
           $present = Get-ChildItem $wtkBindings -File -ErrorAction SilentlyContinue |
                      Select-Object -ExpandProperty Name
