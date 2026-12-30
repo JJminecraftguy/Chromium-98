@@ -1874,7 +1874,7 @@ jobs:
                   log('%s: Bison 3 %%parse-param { void* %s }' % (rel, param))
 
 
-              def patch_css_grammar_actions():
+          def patch_css_grammar_actions():
               """Three `unary_term` productions in CSSGrammar.y end in a bare
               expression statement without a trailing semicolon:
 
@@ -1908,7 +1908,7 @@ jobs:
                   text = text.replace(old, new)
                   total += n
               save(rel, text)
-              log('CSSGrammar.y: %d unary_term action(s) given a trailing semicolon' % total)      
+              log('CSSGrammar.y: %d unary_term action(s) given a trailing semicolon' % total)
 
           
           def patch_buildyacc_defines():
