@@ -2796,6 +2796,17 @@ jobs:
           path: legacy-patches/
           if-no-files-found: warn
 
+      - name: Locate CSSParser::lex definitions
+        run: |
+          $root = "$env:GITHUB_WORKSPACE\chromium"
+          Write-Host "=== CSSParser::lex declarations/definitions"
+          Get-ChildItem "$root\third_party\WebKit\WebCore\css" -Include *.cpp,*.h,*.y -Recurse |
+            Select-String -Pattern 'CSSParser::lex\s*\(' | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+          Write-Host "=== does CSSParser.cpp define lex() (0-arg)?"
+          Select-String -Path "$root\third_party\WebKit\WebCore\css\CSSParser.cpp" -Pattern 'int\s+CSSParser::lex\s*\(\s*\)' -SimpleMatch:$false
+          Write-Host "=== does CSSGrammar.y epilogue define CSSParser::lex?"
+          Select-String -Path "$root\third_party\WebKit\WebCore\css\CSSGrammar.y" -Pattern 'CSSParser::lex\s*\('
+      
       # ── Build ──────────────────────────────────────────────────────────────
       - name: Restore incremental build cache
         id: build-cache
