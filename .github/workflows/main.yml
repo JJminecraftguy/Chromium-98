@@ -1865,13 +1865,24 @@ jobs:
                       continue
                   eol = eol_of(text)
                   new, n = re.subn(r'(?m)^%pure_parser[ \t]*(?=\r?$)',
-                                   '%pure_parser' + eol + '%parse-param { void* ' + param +
-                                   ' } /* ' + marker + ' */', text, count=1)
+                                   '%pure_parser' + eol
+                                   + '%parse-param { void* ' + param + ' }' + eol
+                                   + '%lex-param { void* ' + param + ' } /* '
+                                   + marker + ' */', text, count=1)
                   if n != 1:
                       raise SystemExit('PATCH FAILED: %%pure_parser not found in %s' % rel)
+
+                  new, p = re.subn(
+                      r'(?m)^[ \t]*%name-prefix[ \t]+"([^"]+)"[ \t]*\r?$',
+                      lambda m: '%define api.prefix {%s} /* legacy-build */' % m.group(1),
+                      new)
+                  if p:
+                      log('%s: %d %%name-prefix -> %%define api.prefix' % (rel, p))
+
                   new = must_replace(new, old_error, new_error, rel + ' yyerror')
                   save(rel, new)
-                  log('%s: Bison 3 %%parse-param { void* %s }' % (rel, param))
+                  log('%s: Bison 3 %%parse-param { void* %s } and %%lex-param { void* %s }'
+                      % (rel, param, param))
 
 
           def patch_css_grammar_actions():
