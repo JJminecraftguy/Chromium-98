@@ -2511,10 +2511,15 @@ jobs:
               """Make every translation unit that names a Vista-only SDK symbol include the
               legacy fallback definitions (after its normal includes). Headers that use
               Vista symbols need the include too: chrome_test_control.h's property map
-              uses PROP_ENTRY_TYPE, which this ATL 8.0 SP1 doesn't define, and the .cc
-              that includes the header never sees the symbol before the header's own
-              #ifndef guard opens."""
+              uses PROP_ENTRY_TYPE, which this ATL 8.0 SP1 doesn't define.
+
+              Macro-list headers like base/windows_message_list.h match VISTA_RE (they
+              list WM_GETTITLEBARINFOEX) but contain no #include — they are #included
+              inside .cc functions. Prepending the compat include there would pull
+              <windows.h> into a function body. Skip them; the compat header's own
+              #ifndef guards already cover those constants at real use sites."""
               patched = []
+              skipped = []
               for top in ('base', 'chrome', 'net', 'sandbox', 'webkit'):
                   for dp, dn, fn in os.walk(os.path.join(ROOT, top)):
                       dn[:] = [d for d in dn if d != 'third_party']
@@ -2525,16 +2530,24 @@ jobs:
                           text = read(rel)
                           if COMPAT_INCLUDE in text or not VISTA_RE.search(text):
                               continue
+                          is_header = rel.endswith('.h')
                           new = add_include_after_last(
-                              text, COMPAT_INCLUDE,
-                              ignore_depth=rel.endswith('.h'))
+                              text, COMPAT_INCLUDE, ignore_depth=is_header)
                           if new is None:
+                              if is_header:
+                                  skipped.append(rel.replace('\\', '/'))
+                                  continue
                               raise SystemExit('PATCH FAILED: no #include in %s' % rel)
                           save(rel, new)
                           patched.append(rel.replace('\\', '/'))
               log('legacy compat include added to %d files:' % len(patched))
               for p in patched:
                   log('    ' + p)
+              if skipped:
+                  log('skipped %d macro-list header(s) with no #include:'
+                      % len(skipped))
+                  for p in skipped:
+                      log('    ' + p)
 
           
           def patch_vista_sdk_error():
