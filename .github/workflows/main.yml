@@ -2944,6 +2944,18 @@ jobs:
           }
 
           Write-Host "Removed $($files.Count) .lnk file(s) from the Chromium tree."
+
+      - name: Check ATL property map macros
+        shell: pwsh
+        run: |
+          $atl = "C:\Program Files\Microsoft Visual Studio 8\VC\atlmfc\include\atlcom.h"
+
+          if (!(Test-Path $atl)) {
+              throw "ATL header not found: $atl"
+          }
+
+          Write-Host "Checking $atl"
+          Select-String -Path $atl -Pattern "PROP_ENTRY_TYPE|PROP_ENTRY\(" -Context 2, 2
           
       - name: Build Chromium
         run: |
