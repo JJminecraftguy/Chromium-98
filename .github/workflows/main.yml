@@ -603,7 +603,7 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-          foreach ($name in 'libraries.cc', 'libraries-empty.cc') {
+          foreach ($name in 'libraries.cc', 'libraries-empty.cc', 'snapshot.cc') {
             $files = @(Get-ChildItem -LiteralPath $v8 -Filter $name -File -Recurse -ErrorAction SilentlyContinue)
 
             if ($files.Count -eq 0) {
