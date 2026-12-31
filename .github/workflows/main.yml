@@ -594,6 +594,43 @@ jobs:
             Tee-Object -FilePath "$env:GITHUB_WORKSPACE\build.log"
           exit $LASTEXITCODE
 
+      - name: Collect generated V8 native libraries
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v8 = "$env:GITHUB_WORKSPACE\src\v8"
+          $out = "$env:GITHUB_WORKSPACE\v8-native-libraries"
+
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          foreach ($name in 'libraries.cc', 'libraries-empty.cc') {
+            $files = @(Get-ChildItem -LiteralPath $v8 -Filter $name -File -Recurse -ErrorAction SilentlyContinue)
+
+            if ($files.Count -eq 0) {
+              Write-Warning "$name was not found under $v8"
+              continue
+            }
+
+            foreach ($file in $files) {
+              $relative = $file.FullName.Substring($v8.Length).TrimStart('\')
+              $destination = Join-Path $out ($relative -replace '[\\/]', '_')
+
+              Copy-Item -LiteralPath $file.FullName -Destination $destination -Force
+              Write-Host "Collected: $($file.FullName)"
+            }
+          }
+
+          Get-ChildItem -LiteralPath $out -File
+
+      - name: Upload generated V8 native libraries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-native-libraries
+          path: v8-native-libraries/
+          if-no-files-found: warn
+          retention-days: 14
+          
       - name: Assemble clean release
         run: |
           $ErrorActionPreference = 'Stop'
