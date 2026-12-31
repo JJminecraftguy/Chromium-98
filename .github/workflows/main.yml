@@ -450,20 +450,54 @@ jobs:
           PATCH = os.path.join(WS, 'repo', 'compiling.patch')
           ENV = dict(os.environ, GIT_DIR=tempfile.mkdtemp(), GIT_WORK_TREE=ROOT)
 
-
           def git(*args, env=None):
-              return subprocess.check_output(('git', '-c', 'core.autocrlf=false') + args, cwd=ROOT, env=env)
-
+              return subprocess.check_output(
+                  ('git', '-c', 'core.autocrlf=false') + args,
+                  cwd=ROOT, env=env)
 
           def snapshot(paths):
-              existing = [p for p in paths if os.path.isfile(os.path.join(ROOT, p))]
+              existing = [
+                  p for p in paths
+                  if os.path.isfile(os.path.join(ROOT, p))
+              ]
               if existing:
                   git('add', '-f', '--', *existing, env=ENV)
               return git('write-tree', env=ENV).decode().strip()
 
-
           git('apply', PATCH)
 
+          # V8: Keep populated native JavaScript libraries in the final library.
+          V8_SCONSCRIPT = 'v8/SConscript'
+          v8_scons_path = os.path.join(ROOT, V8_SCONSCRIPT)
+
+          if not os.path.isfile(v8_scons_path):
+              raise RuntimeError(
+                  'V8 SConscript not found: ' + v8_scons_path)
+
+          with open(v8_scons_path, 'r', encoding='utf-8', newline='') as f:
+              v8_scons = f.read()
+
+          empty_library_assignment = (
+              "    libraries_obj = context.ConfigureObject("
+              "env, libraries_empty_src, CPPPATH=['.'])"
+          )
+
+          if v8_scons.count(empty_library_assignment) != 1:
+              raise RuntimeError(
+                  'Expected exactly one libraries_empty_src assignment '
+                  'in v8/SConscript; refusing to apply an uncertain patch.')
+
+          v8_scons = v8_scons.replace(
+              empty_library_assignment,
+              '    # Keep libraries_obj populated in the final V8 library.'
+          )
+
+          with open(v8_scons_path, 'w', encoding='utf-8', newline='') as f:
+              f.write(v8_scons)
+
+          print('Patched V8 SConscript: final library retains libraries.obj')
+
+          # Copy Chromium theme resources.
           THEME = 'chrome/app/theme'
           SOURCE = THEME + '/chromium'
           DEST = THEME + '/google_chrome'
@@ -471,31 +505,53 @@ jobs:
           copies = []
           for folder, _, names in os.walk(os.path.join(ROOT, SOURCE)):
               for name in names:
-                  rel = os.path.relpath(os.path.join(folder, name), os.path.join(ROOT, SOURCE)).replace(os.sep, '/')
+                  rel = os.path.relpath(
+                      os.path.join(folder, name),
+                      os.path.join(ROOT, SOURCE)
+                  ).replace(os.sep, '/')
                   copies.append((SOURCE + '/' + rel, DEST + '/' + rel))
+
           copies.append((SOURCE + '/chromium.ico', DEST + '/chrome.ico'))
           copies.append((SOURCE + '/BRANDING', 'chrome/BRANDING'))
           copies.append((SOURCE + '/BRANDING', 'BRANDING'))
           copies.append(('chrome/VERSION', 'build/VERSION'))
-          empty = [DEST + '/distributor_logo.png', DEST + '/distributor_logo_light.png']
 
-          targets = [dst for _, dst in copies] + empty
+          empty = [
+              DEST + '/distributor_logo.png',
+              DEST + '/distributor_logo_light.png'
+          ]
+
+          targets = [dst for _, dst in copies] + empty + [V8_SCONSCRIPT]
+
           git('init', '-q', env=ENV)
           before = snapshot(targets)
+
           for src, dst in copies:
-              os.makedirs(os.path.dirname(os.path.join(ROOT, dst)), exist_ok=True)
-              shutil.copyfile(os.path.join(ROOT, src), os.path.join(ROOT, dst))
+              os.makedirs(
+                  os.path.dirname(os.path.join(ROOT, dst)),
+                  exist_ok=True
+              )
+              shutil.copyfile(
+                  os.path.join(ROOT, src),
+                  os.path.join(ROOT, dst)
+              )
+
           for path in empty:
               if not os.path.exists(os.path.join(ROOT, path)):
                   open(os.path.join(ROOT, path), 'wb').close()
+
           after = snapshot(targets)
 
           os.makedirs(OUT, exist_ok=True)
+
           with open(PATCH, 'rb') as f:
               combined = f.read()
+
           if not combined.endswith(b'\n'):
               combined += b'\n'
+
           combined += git('diff', '--binary', before, after, env=ENV)
+
           with open(os.path.join(OUT, 'compiling.patch'), 'wb') as f:
               f.write(combined)
 
