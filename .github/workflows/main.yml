@@ -467,7 +467,7 @@ jobs:
           git('apply', PATCH)
 
           # V8: Keep populated native JavaScript libraries in the final library.
-          V8_SCONSCRIPT = 'v8/SConscript'
+          V8_SCONSCRIPT = 'v8/src/SConscript'
           v8_scons_path = os.path.join(ROOT, V8_SCONSCRIPT)
 
           if not os.path.isfile(v8_scons_path):
