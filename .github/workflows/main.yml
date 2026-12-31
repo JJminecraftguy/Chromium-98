@@ -594,6 +594,21 @@ jobs:
             Tee-Object -FilePath "$env:GITHUB_WORKSPACE\build.log"
           exit $LASTEXITCODE
 
+      - name: Assemble clean release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cr = "$env:GITHUB_WORKSPACE\chromium"
+          $out = "$cr\build\Hammer"
+          $rel = "$env:GITHUB_WORKSPACE\release"
+          foreach ($d in 'Locales', 'Themes', 'Dictionaries', 'Resources\Inspector') {
+            New-Item -ItemType Directory -Force "$rel\$d" | Out-Null
+          }
+          Copy-Item "$out\chrome.exe", "$out\chrome.dll", "$out\icudt38.dll", "$cr\sandbox\wow_helper\wow_helper.exe" $rel
+          Copy-Item "$out\locales\*.dll" "$rel\Locales"
+          Copy-Item "$out\themes\default.dll" "$rel\Themes"
+          Copy-Item "$cr\chrome\third_party\hunspell\dictionaries\en-US.bdic" "$rel\Dictionaries"
+          Copy-Item "$cr\webkit\port\page\inspector\*" "$rel\Resources\Inspector" -Recurse -Force
+
       - name: Save incremental build cache
         if: always()
         uses: actions/cache/save@v4
@@ -615,15 +630,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload binaries (clean)
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: chrome-0.2-win32-debug-clean
-          path: |
-            chromium/build/Hammer/chrome.exe
-            chromium/build/Hammer/chrome.dll
-            chromium/build/Hammer/**/*.pak
-          if-no-files-found: warn
+          path: release/
+          if-no-files-found: error
           retention-days: 14
 
       - name: Upload binaries (full output folder)
