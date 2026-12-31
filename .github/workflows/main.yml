@@ -509,8 +509,27 @@ jobs:
           $compatLib = "$ws\chromium\legacy-compat\lib"
           foreach ($name in 'winhttp', 'msi') {
             if ($env:LIB -split ';' | Where-Object { $_ -and (Test-Path "$_\$name.lib") }) { continue }
-            & lib.exe /nologo /machine:x86 "/def:$compatLib\$name.def" "/out:$compatLib\$name.lib"
+            $stubs = @()
+            $exports = @()
+            foreach ($line in Get-Content "$compatLib\$name.def") {
+              if ($line -match '^(LIBRARY|EXPORTS)') { $exports += $line; continue }
+              if ($line -notmatch '^(\w+)@(\d+)\s*$') { continue }
+              $function = $Matches[1]
+              $count = [int]$Matches[2] / 4
+              $params = if ($count) { (1..$count | ForEach-Object { "int a$_" }) -join ', ' } else { 'void' }
+              $stubs += "void __stdcall $function($params) {}"
+              $exports += $function
+            }
+            Set-Content -Path "$compatLib\${name}_stubs.c" -Value $stubs -Encoding ASCII
+            Set-Content -Path "$compatLib\${name}_names.def" -Value $exports -Encoding ASCII
+            & cl.exe /nologo /c /GS- "/Fo$compatLib\${name}_stubs.obj" "$compatLib\${name}_stubs.c"
+            if ($LASTEXITCODE -ne 0) { throw "could not compile $name stubs" }
+            & lib.exe /nologo /machine:x86 "/def:$compatLib\${name}_names.def" "/out:$compatLib\$name.lib" "$compatLib\${name}_stubs.obj"
             if ($LASTEXITCODE -ne 0) { throw "could not create $name.lib" }
+            $headers = & link.exe /dump /headers "$compatLib\$name.lib"
+            if (-not ($headers -match 'Name type\s*:\s*undecorate') -or ($headers -match 'Name type\s*:\s*name\s*$')) {
+              throw "$name.lib would import decorated names"
+            }
           }
 
           $include = "$atl\include;$ws\dx9-sdk\Include;$env:INCLUDE;$ws\chromium\legacy-compat\include"
@@ -546,8 +565,8 @@ jobs:
             chromium/build/.sconsign.dblite
             src/v8/obj
             src/v8/.sconsign.dblite
-          key: build-lf-${{ github.run_id }}
-          restore-keys: build-lf-
+          key: build-lf2-${{ github.run_id }}
+          restore-keys: build-lf2-
 
       - name: Drop superseded build cache
         if: ${{ steps.build-cache.outputs.cache-matched-key != '' }}
@@ -584,7 +603,7 @@ jobs:
             chromium/build/.sconsign.dblite
             src/v8/obj
             src/v8/.sconsign.dblite
-          key: build-lf-${{ github.run_id }}
+          key: build-lf2-${{ github.run_id }}
 
       - name: Upload build log
         if: always()
