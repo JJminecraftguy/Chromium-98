@@ -5765,3 +5765,33 @@ index 0000000..720e4ba
 +WinHttpWebSocketShutdown@16
 +WinHttpWriteData@16
 +WinHttpWriteProxySettings@12
+--- a/net/http/http_transaction_winhttp.cc
++++ b/net/http/http_transaction_winhttp.cc
+@@ -162,7 +162,8 @@
+   enum {
+     // By default WinHTTP enables only SSL3 and TLS1.
+     SECURE_PROTOCOLS_SSL3_TLS1 = WINHTTP_FLAG_SECURE_PROTOCOL_SSL3 |
+-                                 WINHTTP_FLAG_SECURE_PROTOCOL_TLS1
++                                 WINHTTP_FLAG_SECURE_PROTOCOL_TLS1,
++    SECURE_PROTOCOLS_TLS11_TLS12 = 0x00000200 | 0x00000800
+   };
+ 
+   Session()
+@@ -360,7 +361,8 @@
+   if (!internet_no_tls_)
+     return false;
+ 
+-  DWORD protocols = secure_protocols_ & ~WINHTTP_FLAG_SECURE_PROTOCOL_TLS1;
++  DWORD protocols = secure_protocols_ &
++      ~(WINHTTP_FLAG_SECURE_PROTOCOL_TLS1 | SECURE_PROTOCOLS_TLS11_TLS12);
+   BOOL rv = WinHttpSetOption(internet_no_tls_,
+                              WINHTTP_OPTION_SECURE_PROTOCOLS,
+                              &protocols, sizeof(protocols));
+@@ -435,6 +437,7 @@
+     protocols |= WINHTTP_FLAG_SECURE_PROTOCOL_SSL3;
+   if (ssl_config.tls1_enabled)
+     protocols |= WINHTTP_FLAG_SECURE_PROTOCOL_TLS1;
++  protocols |= SECURE_PROTOCOLS_TLS11_TLS12;
+   if (protocols != secure_protocols_) {
+     BOOL rv = WinHttpSetOption(internet_, WINHTTP_OPTION_SECURE_PROTOCOLS,
+                                &protocols, sizeof(protocols));
