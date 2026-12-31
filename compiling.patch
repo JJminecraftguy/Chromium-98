@@ -1,0 +1,5767 @@
+--- a/base/SConscript
++++ b/base/SConscript
+@@ -201,13 +201,12 @@
+           '/WX',
+       ],
+       CPPDEFINES = [
+-        '_WIN32_WINNT=0x0600',
+-        'WINVER=0x0600',
++        '_WIN32_WINNT=0x0501',
++        'WINVER=0x0501',
+         '_HAS_EXCEPTIONS=0',
+       ],
+       LINKFLAGS = [
+           '/MANIFEST',
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+           '/MACHINE:X86',
+           '/FIXED:No',
+--- a/base/base_drop_target.h
++++ b/base/base_drop_target.h
+@@ -8,6 +8,9 @@
+ #include <atlbase.h>
+ #include <objidl.h>
+ #include <shobjidl.h>
++
++// Legacy SDK fallback for IDropTargetHelper (missing from trimmed PSDK).
++#include <legacy_sdk_compat.h>
+ 
+ #include "base/basictypes.h"
+ 
+--- a/base/gfx/uniscribe.cc
++++ b/base/gfx/uniscribe.cc
+@@ -417,17 +417,7 @@
+   // per http://msdn.microsoft.com/en-us/library/ms776532.aspx . So use a
+   // SCRIPT_CONTROL that is set to all zeros.  Zero as a locale ID means the
+   // neutral locale per http://msdn.microsoft.com/en-us/library/ms776294.aspx .
+-  static SCRIPT_CONTROL input_control = {0, // uDefaultLanguage    :16;
+-                                         0, // fContextDigits      :1;
+-                                         0, // fInvertPreBoundDir  :1;
+-                                         0, // fInvertPostBoundDir :1;
+-                                         0, // fLinkStringBefore   :1;
+-                                         0, // fLinkStringAfter    :1;
+-                                         0, // fNeutralOverride    :1;
+-                                         0, // fNumericOverride    :1;
+-                                         0, // fLegacyBidiClass    :1;
+-                                         0, // fMergeNeutralItems  :1;
+-                                         0};// fReserved           :7;
++  static SCRIPT_CONTROL input_control = {0};
+   // Calling ScriptApplyDigitSubstitution( NULL, &input_control, &input_state)
+   // here would be appropriate if we wanted to set the language ID, and get
+   // local digit substitution behavior.  For now, don't do it.
+--- a/base/process_util_win.cc
++++ b/base/process_util_win.cc
+@@ -11,6 +11,7 @@
+ #include "base/histogram.h"
+ #include "base/logging.h"
+ #include "base/scoped_ptr.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/base/win_util.cc
++++ b/base/win_util.cc
+@@ -10,6 +10,7 @@
+ #include "base/registry.h"
+ #include "base/scoped_handle.h"
+ #include "base/string_util.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace win_util {
+ 
+@@ -328,12 +329,6 @@
+ #endif  // _MSC_VER
+ 
+ #ifndef COPY_FILE_COPY_SYMLINK
+-#error You must install the Windows 2008 or Vista Software Development Kit and \
+-set it as your default include path to build this library. You can grab it by \
+-searching for "download windows sdk 2008" in your favorite web search engine.  \
+-Also make sure you register the SDK with Visual Studio, by selecting \
+-"Integrate Windows SDK with Visual Studio 2005" from the Windows SDK \
+-menu (see Start - All Programs - Microsoft Windows SDK - \
+-Visual Studio Registration).
++// Vista SDK #error disabled by legacy build; compat types supplied by legacy_sdk_compat.h
+ #endif
+ 
+--- a/build/SConscript.main
++++ b/build/SConscript.main
+@@ -161,6 +161,10 @@
+ if env['PLATFORM'] == 'win32':
+ 
+   processors = int(os.environ.get('NUMBER_OF_PROCESSORS', 1))
++
++  # legacy-build: MAXLINELENGTH 16000
++  env.Replace(MAXLINELENGTH = 8000)
++  MAXLINELENGTH = 8000
+   SetOption('num_jobs', processors + 1)
+ 
+   msvs_env = Environment(tools=['msvc', 'mslink', 'msvs'])['ENV']
+@@ -180,7 +184,7 @@
+     CYGWIN_DIR = Dir('#../third_party/cygwin'),
+     CYGWIN_BIN_DIR = '$CYGWIN_DIR/bin',
+ 
+-    PERL = '$CYGWIN_BIN_DIR/perl.exe',
++    PERL = r'C:\gitwin\usr\bin\perl.exe',  # legacy-build: junctioned Git perl
+     PERL_INCLUDE_FLAG = '-I ',
+     PERL_INCLUDE_SUFFIX = '',
+     _PERL_INCLUDE_FLAGS = ('${_concat(PERL_INCLUDE_FLAG, '
+@@ -214,6 +218,7 @@
+ 
+         '/wd4503',
+         '/wd4819',
++        '/wd4005',
+     ],
+ 
+     CPPDEFINES = [
+@@ -225,8 +230,10 @@
+         '_DEBUG',
+ 
+         '_CRT_RAND_S',
+-        ('_WIN32_WINNT', '0x0600'),
+-        ('WINVER', '0x0600'),
++        ('_WIN32_WINNT', '0x0501'),
++        ('WINVER', '0x0501'),
++        ('_WIN32_IE', '0x0600'),
++        ('NTDDI_VERSION', '0x05010000'),
+         'WIN32',
+         '_WINDOWS',
+         ('_HAS_EXCEPTIONS', 0),
+@@ -239,8 +246,6 @@
+     ],
+ 
+     CPPPATH = [
+-        '$PLATFORMSDK_VISTA/files/Include',
+-        '$PLATFORMSDK_VISTA/files/VC/INCLUDE',
+         '$VISUAL_STUDIO/VC/atlmfc/include',
+     ],
+ 
+@@ -275,8 +280,6 @@
+ 
+   env.Append(
+     LIBPATH = [
+-        '$PLATFORMSDK_VISTA/files/Lib',
+-        '$PLATFORMSDK_VISTA/files/VC/LIB',
+         '$VISUAL_STUDIO/VC/atlmfc/lib',
+     ],
+   )
+--- a/build/SConscript.v8
++++ b/build/SConscript.v8
+@@ -6,15 +6,27 @@
+ 
+ env = env.Clone()
+ 
+-mksnapshot_exe = File('#/../v8/bin/debug/mksnapshot.exe')
+-v8_exe = File('#/../v8/bin/release/v8.exe')
+-v8_lib = File('#/../v8/bin/debug/v8.lib'),
++# legacy-build: expose MSVC to nested V8 scons. The nested SCons builds its own
++# environment, so hand it the directory that contains cl.exe.
++import os
++_msvc_bin = None
++for _d in os.environ.get('PATH', '').split(os.pathsep):
++  if _d and os.path.isfile(os.path.join(_d, 'cl.exe')):
++    _msvc_bin = _d
++    break
++if not _msvc_bin:
++  raise RuntimeError('cl.exe not found on PATH')
++env['ENV']['PATH'] = _msvc_bin + os.pathsep + env['ENV'].get('PATH', '')
++
++mksnapshot_exe = File('#/../v8/obj/debug/mksnapshot.exe')
++v8_exe = File('#/../v8/shell_g.exe')
++v8_lib = File('#/../v8/v8_g.lib'),
+ 
+ v8_scons_targets = [
+     mksnapshot_exe,
+     v8_exe,
+     v8_lib,
+-    File('#/../v8/bin/debug/snapshot-empty.obj'),
++    File('#/../v8/obj/debug/snapshot-empty.obj'),
+     File('#/../v8/vc80.pdb')
+ ]
+ 
+@@ -22,9 +34,15 @@
+                  [],
+                  'cd ..\\v8 && $PYTHON $SCONS $SCONSFLAGS ${TARGETS[:-1]}',
+                  SCONS='..\\third_party\\scons\\scons.py',
+-                 SCONSFLAGS='-Q --warn=no-deprecated')
++                 SCONSFLAGS='-Q --warn=no-deprecated os=win32 mode=debug snapshot=on sample=shell')
+ env.AlwaysBuild(v8)
+ env.Install('$V8_DIR', v8)
++# legacy-build: Chromium links $V8_DIR/v8.lib but this V8 names its debug
++# library v8_g.lib.
++env.InstallAs('$V8_DIR/v8.lib', File('#/../v8/v8_g.lib'))
++# unit_tests and test_shell link 'v8' by NAME, which SCons resolves
++# as v8.lib in LIBPATH ($LIBS_DIR), so it must exist there too.
++env.InstallAs('$LIBS_DIR/v8.lib', File('#/../v8/v8_g.lib'))
+ 
+ i = env.Install('$TARGET_ROOT', mksnapshot_exe)
+ env.Alias('webkit', i)
+--- a/chrome/SConscript
++++ b/chrome/SConscript
+@@ -124,7 +124,6 @@
+ env_dll.Append(
+     LIBS = [
+         'comctl32.lib',
+-        'dwmapi.lib',
+         'rpcrt4.lib',
+         'shlwapi.lib',
+         'winmm.lib',
+@@ -137,7 +136,6 @@
+         '/DELAYLOAD:"comdlg32.dll"',
+         '/DELAYLOAD:"crypt32.dll"',
+         '/DELAYLOAD:"cryptui.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"imagehlp.dll"',
+         '/DELAYLOAD:"imm32.dll"',
+         '/DELAYLOAD:"oleacc.dll"',
+@@ -180,7 +178,7 @@
+     'plugin/plugin.lib',
+     'renderer/renderer.lib',
+     'third_party/hunspell/hunspell.lib',
+-    'third_party/sqlite/sqlite.lib',
++    '../third_party/sqlite/sqlite.lib',
+     'views/views.lib',
+     '$V8_DIR/v8.lib',
+     '$V8_DIR/snapshot-empty.obj',
+@@ -290,7 +288,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/SUBSYSTEM:WINDOWS',
+@@ -333,7 +330,6 @@
+ install_targets.extend(chrome_exe)
+ env.Requires(chrome_exe[0], ['$TARGET_ROOT/chrome.dll',
+                              '$TARGET_ROOT/icudt38.dll',
+-                             '$TARGET_ROOT/rlz.dll',
+                              '$TARGET_ROOT/First Run'])
+ 
+ env.Command('$TARGET_ROOT/First Run', '$CHROME_DIR/app/FirstRun',
+@@ -364,7 +360,7 @@
+ 
+ env_snapshot.ChromeStaticLibrary('snapshotv8', 'snapshot.cc')
+ 
+-env_snapshot.Command('snapshot.cc', '#/../v8/bin/debug/mksnapshot.exe',
++env_snapshot.Command('snapshot.cc', '#/../v8/obj/debug/mksnapshot.exe',
+                      '$SOURCE $TARGET')
+ 
+ 
+@@ -439,7 +435,7 @@
+     'tools/perf/flush_cache/SConscript',
+     'tools/test/image_diff/SConscript',
+     'third_party/hunspell/SConscript',
+-    'third_party/sqlite/SConscript',
++    '../third_party/sqlite/SConscript',
+     'views/SConscript',
+ ]
+ 
+--- a/chrome/SConscript.automated_ui_tests
++++ b/chrome/SConscript.automated_ui_tests
+@@ -47,7 +47,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/SConscript.ui_tests
++++ b/chrome/SConscript.ui_tests
+@@ -59,7 +59,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/SConscript.unit_tests
++++ b/chrome/SConscript.unit_tests
+@@ -69,7 +69,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+@@ -97,7 +96,7 @@
+     'renderer/renderer.lib',
+     'test/chrome_plugin/test_chrome_plugin.lib',
+     'third_party/hunspell/hunspell.lib',
+-    'third_party/sqlite/sqlite.lib',
++    '../third_party/sqlite/sqlite.lib',
+     'views/views.lib',
+ ]
+ 
+--- a/chrome/app/resources/SConscript
++++ b/chrome/app/resources/SConscript
+@@ -73,7 +73,6 @@
+ env.Append(
+     LINKFLAGS = [
+         '/INCREMENTAL:NO',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/NOENTRY',
+--- a/chrome/app/theme/SConscript
++++ b/chrome/app/theme/SConscript
+@@ -27,7 +27,6 @@
+ env.Append(
+     LINKFLAGS = [
+         '/INCREMENTAL:NO',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/NOENTRY',
+--- a/chrome/browser/ie_importer.cc
++++ b/chrome/browser/ie_importer.cc
+@@ -529,8 +529,7 @@
+ std::wstring IEImporter::ResolveInternetShortcut(const std::wstring& file) {
+   win_util::CoMemReleaser<wchar_t> url;
+   CComPtr<IUniformResourceLocator> url_locator;
+-  HRESULT result = url_locator.CoCreateInstance(CLSID_InternetShortcut, NULL,
+-                                                CLSCTX_INPROC_SERVER);
++  HRESULT result = ::CoCreateInstance(CLSID_InternetShortcut, NULL, CLSCTX_INPROC_SERVER, IID_IUniformResourceLocatorW, reinterpret_cast<void**>(&url_locator));
+   if (FAILED(result))
+     return std::wstring();
+ 
+--- a/chrome/browser/importer_unittest.cc
++++ b/chrome/browser/importer_unittest.cc
+@@ -214,8 +214,7 @@
+ 
+ bool CreateUrlFile(std::wstring file, std::wstring url) {
+   CComPtr<IUniformResourceLocator> locator;
+-  HRESULT result = locator.CoCreateInstance(CLSID_InternetShortcut, NULL,
+-                                            CLSCTX_INPROC_SERVER);
++  HRESULT result = ::CoCreateInstance(CLSID_InternetShortcut, NULL, CLSCTX_INPROC_SERVER, IID_IUniformResourceLocatorW, reinterpret_cast<void**>(&locator));
+   if (FAILED(result))
+     return false;
+   CComPtr<IPersistFile> persist_file;
+--- a/chrome/browser/net/dns_master_unittest.cc
++++ b/chrome/browser/net/dns_master_unittest.cc
+@@ -5,6 +5,7 @@
+ // Multi-threaded tests of DnsMaster and DnsPrefetch slave functionality.
+ 
+ #include <time.h>
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <Wspiapi.h>  // Needed for win2k compatibility
+ 
+--- a/chrome/browser/net/dns_slave.cc
++++ b/chrome/browser/net/dns_slave.cc
+@@ -4,6 +4,7 @@
+ 
+ // See header file for description of class
+ 
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ 
+ #include "chrome/browser/net/dns_slave.h"
+--- a/chrome/browser/printing/printing_layout_uitest.cc
++++ b/chrome/browser/printing/printing_layout_uitest.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/test/ui/ui_test.h"
+ #include "chrome/browser/printing/printing_test.h"
+ #include "net/url_request/url_request_unittest.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/chrome/browser/shell_integration.cc
++++ b/chrome/browser/shell_integration.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/installer/util/util_constants.h"
+ #include "chrome/installer/util/work_item.h"
+ #include "chrome/installer/util/work_item_list.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/chrome/browser/views/frame/aero_glass_frame.cc
++++ b/chrome/browser/views/frame/aero_glass_frame.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/views/frame/aero_glass_non_client_view.h"
+ #include "chrome/common/resource_bundle.h"
+ #include "chrome/views/window_delegate.h"
++#include <legacy_sdk_compat.h>
+ 
+ // static
+ 
+--- a/chrome/browser/views/frame/aero_glass_non_client_view.cc
++++ b/chrome/browser/views/frame/aero_glass_non_client_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/common/resource_bundle.h"
+ #include "chrome/views/client_view.h"
+ #include "chrome/views/window_delegate.h"
++#include <legacy_sdk_compat.h>
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ // WindowResources
+--- a/chrome/browser/vista_frame.cc
++++ b/chrome/browser/vista_frame.cc
+@@ -42,6 +42,7 @@
+ 
+ #include "chromium_strings.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ // By how much the toolbar overlaps with the tab strip.
+ static const int kToolbarOverlapVertOffset = 3;
+--- a/chrome/common/SConscript
++++ b/chrome/common/SConscript
+@@ -136,7 +136,6 @@
+         '/ignore:4199',
+         '/nxcompat',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/common/resource_bundle.cc
++++ b/chrome/common/resource_bundle.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/common/l10n_util.h"
+ #include "chrome/common/win_util.h"
+ #include "SkBitmap.h"
++#include <legacy_sdk_compat.h>
+ 
+ using namespace std;
+ 
+--- a/chrome/common/win_util.cc
++++ b/chrome/common/win_util.cc
+@@ -21,9 +21,10 @@
+ #include "base/win_util.h"
+ #include "chrome/common/l10n_util.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ // Ensure that we pick up this link library.
+-#pragma comment(lib, "dwmapi.lib")
++// dwmapi.lib is intentionally not linked: <dwmapi.h> is a run-time loading shim.
+ 
+ namespace win_util {
+ 
+--- a/chrome/common/win_util_unittest.cc
++++ b/chrome/common/win_util_unittest.cc
+@@ -6,6 +6,7 @@
+ #include "base/string_util.h"
+ #include "chrome/common/win_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include <legacy_sdk_compat.h>
+ 
+ class WinUtilTest: public testing::Test {
+  protected:
+--- a/chrome/installer/mini_installer/SConscript
++++ b/chrome/installer/mini_installer/SConscript
+@@ -124,7 +124,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/installer/setup/SConscript
++++ b/chrome/installer/setup/SConscript
+@@ -47,7 +47,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/OPT:NOWIN98',
+--- a/chrome/installer/util/SConscript
++++ b/chrome/installer/util/SConscript
+@@ -29,8 +29,8 @@
+         "_LZMA_IN_CB",
+         "LIBXML_STATIC",
+         "PNG_USER_CONFIG",
+-        "CHROME_PNG_WRITE_SUPPORT"
+-        "U_STATIC_IMPLEMENTATION",
++        "CHROME_PNG_WRITE_SUPPORT",
++        "U_STATIC_IMPLEMENTATION"  # _U_STATIC_IMPLEMENTATION_FIXED,
+     ],
+     CCFLAGS = [
+         '/TP',
+@@ -38,7 +38,6 @@
+ )
+ 
+ input_files = [
+-    '../../app/google_update_settings$OBJSUFFIX',
+     'browser_distribution.cc',
+     'copy_tree_work_item.cc',
+     'create_dir_work_item.cc',
+--- a/chrome/test/accessibility/browser_impl.cc
++++ b/chrome/test/accessibility/browser_impl.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/test/accessibility/accessibility_util.h"
+ #include "chrome/test/accessibility/keyboard_util.h"
+ #include "chrome/test/accessibility/registry_util.h"
++#include <legacy_sdk_compat.h>
+ 
+ bool CBrowserImpl::Launch(void) {
+   // TODO: Check if chrome already running.
+--- a/chrome/test/activex_test_control/SConscript
++++ b/chrome/test/activex_test_control/SConscript
+@@ -16,7 +16,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/activex_test_control/chrome_test_control.h
++++ b/chrome/test/activex_test_control/chrome_test_control.h
+@@ -12,6 +12,7 @@
+ #include "activex_test_control.h"
+ #include "chrome/test/activex_test_control/chrome_test_control_cp.h"
+ #include "chrome/test/activex_test_control/resource.h"
++#include <legacy_sdk_compat.h>
+ 
+ // ChromeTestControl
+ class ATL_NO_VTABLE ChromeTestControl
+--- a/chrome/test/chrome_plugin/SConscript
++++ b/chrome/test/chrome_plugin/SConscript
+@@ -23,7 +23,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/interactive_ui/SConscript
++++ b/chrome/test/interactive_ui/SConscript
+@@ -49,7 +49,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/memory_test/SConscript
++++ b/chrome/test/memory_test/SConscript
+@@ -43,7 +43,6 @@
+           '/INCREMENTAL',
+           '/DEBUG',
+ 
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+ 
+           '/MACHINE:X86',
+--- a/chrome/test/mini_installer_test/SConscript
++++ b/chrome/test/mini_installer_test/SConscript
+@@ -30,7 +30,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/page_cycler/SConscript
++++ b/chrome/test/page_cycler/SConscript
+@@ -43,7 +43,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/plugin/SConscript
++++ b/chrome/test/plugin/SConscript
+@@ -49,7 +49,6 @@
+         '/DEBUG',
+ 
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/reliability/SConscript
++++ b/chrome/test/reliability/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/security_tests/SConscript
++++ b/chrome/test/security_tests/SConscript
+@@ -18,7 +18,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/selenium/SConscript
++++ b/chrome/test/selenium/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/startup/SConscript
++++ b/chrome/test/startup/SConscript
+@@ -40,7 +40,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/tab_switching/SConscript
++++ b/chrome/test/tab_switching/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/third_party/wtl/include/atlctrls.h
++++ b/chrome/third_party/wtl/include/atlctrls.h
+@@ -8,6 +8,10 @@
+ 
+ #ifndef __ATLCTRLS_H__
+ #define __ATLCTRLS_H__
++
++// Legacy SDK fallback definitions (MCGRIDINFO, DATETIMEPICKERINFO).
++#include <legacy_sdk_compat.h>
++
+ 
+ #pragma once
+ 
+--- a/chrome/tools/crash_service/SConscript
++++ b/chrome/tools/crash_service/SConscript
+@@ -27,7 +27,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/tools/perf/flush_cache/SConscript
++++ b/chrome/tools/perf/flush_cache/SConscript
+@@ -21,7 +21,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/tools/test/image_diff/SConscript
++++ b/chrome/tools/test/image_diff/SConscript
+@@ -32,7 +32,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/SUBSYSTEM:CONSOLE',
+--- a/chrome/views/accelerator.cc
++++ b/chrome/views/accelerator.cc
+@@ -8,6 +8,7 @@
+ #include "base/string_util.h"
+ #include "chrome/common/l10n_util.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace ChromeViews {
+ 
+--- a/net/SConscript
++++ b/net/SConscript
+@@ -186,12 +186,11 @@
+           '/Wp64',
+       ],
+       CPPDEFINES = [
+-          '_WIN32_WINNT=0x0600',
+-          'WINVER=0x0600',
++          '_WIN32_WINNT=0x0501',
++          'WINVER=0x0501',
+           '_HAS_EXCEPTIONS=0',
+       ],
+       LINKFLAGS = [
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+           '/MACHINE:X86',
+           '/FIXED:No',
+--- a/net/base/address_list.cc
++++ b/net/base/address_list.cc
+@@ -5,6 +5,7 @@
+ #include "net/base/address_list.h"
+ 
+ #ifdef OS_WIN
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <wspiapi.h>  // Needed for Win2k compat.
+ #else
+--- a/net/base/host_resolver.cc
++++ b/net/base/host_resolver.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "net/base/host_resolver.h"
+ 
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <wspiapi.h>  // Needed for Win2k compat.
+ 
+@@ -13,6 +14,7 @@
+ #include "net/base/address_list.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/winsock_init.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace net {
+ 
+--- a/net/tools/tld_cleanup/SConscript
++++ b/net/tools/tld_cleanup/SConscript
+@@ -27,7 +27,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/DEBUG',
+         '/SUBSYSTEM:CONSOLE',
+--- a/rlz/SConscript
++++ b/rlz/SConscript
+@@ -4,7 +4,12 @@
+ 
+ Import('env')
+ 
+-env.Install('$TARGET_ROOT',
+-            ['binaries/rlz.dll',
+-             'binaries/rlz_dll.pdb'])
++# legacy-build: rlz binaries are optional
++# The public checkout has no prebuilt rlz.dll / rlz_dll.pdb;
++# rlz.cc loads the DLL dynamically and no-ops if it is absent.
++_rlz_binaries = [f for f in ('binaries/rlz.dll',
++                             'binaries/rlz_dll.pdb')
++                 if File(f).exists()]
++if _rlz_binaries:
++  env.Install('$TARGET_ROOT', _rlz_binaries)
+ 
+--- a/sandbox/src/SConscript
++++ b/sandbox/src/SConscript
+@@ -107,7 +107,6 @@
+ 
+ env_tests.Prepend(
+     LINKFLAGS = [
+-        '/DELAYLOAD:dwmapi.dll',
+         '/DELAYLOAD:uxtheme.dll',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/sandbox/src/integrity_level_test.cc
++++ b/sandbox/src/integrity_level_test.cc
+@@ -11,6 +11,7 @@
+ #include "sandbox/src/sandbox_policy.h"
+ #include "sandbox/src/sandbox_factory.h"
+ #include "sandbox/tests/common/controller.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace sandbox {
+ 
+--- a/sandbox/src/process_thread_policy.cc
++++ b/sandbox/src/process_thread_policy.cc
+@@ -14,6 +14,7 @@
+ #include "sandbox/src/policy_params.h"
+ #include "sandbox/src/sandbox_types.h"
+ #include "sandbox/src/win_utils.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/sandbox/src/restricted_token_utils.cc
++++ b/sandbox/src/restricted_token_utils.cc
+@@ -15,6 +15,7 @@
+ #include "sandbox/src/restricted_token.h"
+ #include "sandbox/src/security_level.h"
+ #include "sandbox/src/sid.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace sandbox {
+ 
+--- a/third_party/WebKit/WebCore/css/CSSGrammar.y
++++ b/third_party/WebKit/WebCore/css/CSSGrammar.y
+@@ -120,6 +120,7 @@
+ %}
+ 
+ %pure_parser
++%parse-param { void* parser } /* legacy-build: Bison 3 */
+ 
+ %union {
+     CSSRule* rule;
+@@ -147,7 +148,7 @@
+ 
+ %{
+ 
+-static inline int cssyyerror(const char*) { return 1; }
++static inline int cssyyerror(void*, const char*) { return 1; }
+ static int cssyylex(YYSTYPE* yylval) { return CSSParser::current()->lex(yylval); }
+ 
+ %}
+@@ -1104,10 +1105,10 @@
+       $$.string = $1;
+   }
+   /* We might need to actually parse the number from a dimension, but we can't just put something that uses $$.string into unary_term. */
+-  | DIMEN maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_DIMENSION }
+-  | unary_operator DIMEN maybe_space { $$.id = 0; $$.string = $2; $$.unit = CSSPrimitiveValue::CSS_DIMENSION }
++  | DIMEN maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_DIMENSION; }
++  | unary_operator DIMEN maybe_space { $$.id = 0; $$.string = $2; $$.unit = CSSPrimitiveValue::CSS_DIMENSION; }
+   | URI maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_URI; }
+-  | UNICODERANGE maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE }
++  | UNICODERANGE maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE; }
+   | hexcolor { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_RGBCOLOR; }
+   | '#' maybe_space { $$.id = 0; $$.string = ParseString(); $$.unit = CSSPrimitiveValue::CSS_RGBCOLOR; } /* Handle error case: "color: #;" */
+ /* FIXME: according to the specs a function can have a unary_operator in front. I know no case where this makes sense */
+--- a/third_party/WebKit/WebCore/css/make-css-file-arrays.pl
++++ b/third_party/WebKit/WebCore/css/make-css-file-arrays.pl
+@@ -28,7 +28,25 @@
+ GetOptions('preprocessor=s' => \$preprocessor);
+ 
+ if (!$preprocessor) {
+-    $preprocessor = "/usr/bin/gcc -E -P -x c++";
++    $preprocessor = "";  # legacy-build: unused, CSS read in Perl
++}
++
++sub ReadCSSWithoutCppComments
++{
++    my ($fileName) = @_;
++
++    local *CSSFILE;
++    open(CSSFILE, "<$fileName") or die "Could not open $fileName";
++    binmode(CSSFILE);
++    my $text = do { local $/; <CSSFILE> };
++    close(CSSFILE);
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    # Strings first so "//" inside a string is not taken for a comment.
++    $text =~ s{("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*}{defined($1) ? $1 : " "}gse;
++
++    return $text;
+ }
+ 
+ my $header = $ARGV[0];
+@@ -47,10 +65,8 @@
+     $in =~ /(\w+)\.css$/ or die;
+     my $name = $1;
+ 
+-    # Slurp in the CSS file.
+-    open IN, $preprocessor . " " . $in . "|" or die;
+-    my $text; { local $/; $text = <IN>; }
+-    close IN;
++    # legacy-build: read the CSS directly (no gcc).
++    my $text = ReadCSSWithoutCppComments($in);
+ 
+     # Remove comments in a simple-minded way that will work fine for our files.
+     # Could do this a fancier way if we were worried about arbitrary CSS source.
+--- a/third_party/WebKit/WebCore/dom/make_names.pl
++++ b/third_party/WebKit/WebCore/dom/make_names.pl
+@@ -44,7 +44,7 @@
+ my $tagsNullNamespace = 0;
+ my $attrsNullNamespace = 0;
+ my $extraDefines = 0;
+-my $preprocessor = "/usr/bin/gcc -E -P -x c++";
++my $preprocessor = "";
+ 
+ GetOptions('tags=s' => \$tagsFile, 
+     'attrs=s' => \$attrsFile,
+@@ -83,31 +83,260 @@
+ 
+ ## Support routines
+ 
++
++# Fork-free replacement for gcc -E -P -x c++.
++# WebKit IDL files use a limited set of C preprocessor directives.
++# This avoids spawning gcc from Windows Perl.
++
++sub EvaluatePreprocessorCondition {
++    my ($expression, $defs) = @_;
++
++    my @tokens = $expression =~
++        /(defined|\w+|&&|\|\||[()!])/g;
++
++    my ($parseOr, $parseAnd, $parseNot, $parsePrimary);
++
++    $parsePrimary = sub {
++        my $token = shift(@tokens);
++        return 0 unless defined($token);
++
++        if ($token eq "(") {
++            my $value = $parseOr->();
++            shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            return $value;
++        }
++
++        if ($token eq "defined") {
++            my $name = shift(@tokens);
++
++            if (defined($name) && $name eq "(") {
++                $name = shift(@tokens);
++                shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            }
++
++            return (defined($name) && exists($defs->{$name})) ? 1 : 0;
++        }
++
++        return $token + 0 if ($token =~ /^\d+$/);
++
++        if (@tokens && $tokens[0] eq "(") {
++            my $depth = 0;
++
++            while (@tokens) {
++                my $skipped = shift(@tokens);
++                $depth++ if ($skipped eq "(");
++                $depth-- if ($skipped eq ")");
++                last if ($depth == 0);
++            }
++
++            return 0;
++        }
++
++        my $value = exists($defs->{$token}) ? $defs->{$token} : 0;
++        return ($value =~ /^\d+$/) ? $value + 0 : 0;
++    };
++
++    $parseNot = sub {
++        if (@tokens && $tokens[0] eq "!") {
++            shift(@tokens);
++            return $parseNot->() ? 0 : 1;
++        }
++
++        return $parsePrimary->();
++    };
++
++    $parseAnd = sub {
++        my $value = $parseNot->();
++
++        while (@tokens && $tokens[0] eq "&&") {
++            shift(@tokens);
++            my $right = $parseNot->();
++            $value = ($value && $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    $parseOr = sub {
++        my $value = $parseAnd->();
++
++        while (@tokens && $tokens[0] eq "||") {
++            shift(@tokens);
++            my $right = $parseAnd->();
++            $value = ($value || $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    my $result = $parseOr->();
++
++    die "Unsupported preprocessor expression: $expression\n"
++        if (@tokens);
++
++    return $result ? 1 : 0;
++}
++
++sub PreprocessIDLFile {
++    my ($fileName, $defines) = @_;
++
++    my %defs;
++
++    foreach my $define (split(/\s+/, $defines)) {
++        next unless length($define);
++
++        my ($name, $value) = split(/=/, $define, 2);
++        $defs{$name} = defined($value) ? $value : 1;
++    }
++
++    local *IDLFILE;
++
++    open(IDLFILE, "<$fileName")
++        or die "Could not open $fileName";
++
++    binmode(IDLFILE);
++
++    my $text = do {
++        local $/;
++        <IDLFILE>
++    };
++
++    close(IDLFILE);
++
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    $text =~ s{/\*.*?\*/|//[^\n]*}{ }gs;
++
++    my @output;
++    my @stack;
++    my $active = 1;
++
++    foreach my $line (split(/\n/, $text)) {
++
++        if ($line =~ /^\s*#\s*(\w+)\s*(.*?)\s*$/) {
++
++            my ($directive, $argument) = ($1, $2);
++
++            if ($directive eq "if" ||
++                $directive eq "ifdef" ||
++                $directive eq "ifndef") {
++
++                my $condition = 0;
++
++                if ($active) {
++                    if ($directive eq "if") {
++                        $condition =
++                            EvaluatePreprocessorCondition(
++                                $argument, \%defs);
++
++                    } elsif ($directive eq "ifdef") {
++                        $condition =
++                            exists($defs{$argument}) ? 1 : 0;
++
++                    } else {
++                        $condition =
++                            exists($defs{$argument}) ? 0 : 1;
++                    }
++                }
++
++                push(@stack, {
++                    parentActive => $active,
++                    taken => $condition
++                });
++
++                $active = ($active && $condition) ? 1 : 0;
++
++            } elsif ($directive eq "elif") {
++
++                my $state = $stack[-1]
++                    or die "#elif without #if in $fileName\n";
++
++                if ($state->{parentActive} && !$state->{taken}) {
++                    my $condition =
++                        EvaluatePreprocessorCondition(
++                            $argument, \%defs);
++
++                    $state->{taken} = $condition;
++                    $active = $condition;
++                } else {
++                    $active = 0;
++                }
++
++            } elsif ($directive eq "else") {
++
++                my $state = $stack[-1]
++                    or die "#else without #if in $fileName\n";
++
++                $active =
++                    ($state->{parentActive} && !$state->{taken})
++                    ? 1 : 0;
++
++                $state->{taken} = 1;
++
++            } elsif ($directive eq "endif") {
++
++                my $state = pop(@stack)
++                    or die "#endif without #if in $fileName\n";
++
++                $active = $state->{parentActive};
++
++            } elsif ($active && $directive eq "define") {
++
++                if ($argument =~ /^(\w+)(?:\s+(.*))?$/) {
++                    $defs{$1} = defined($2) ? $2 : "";
++                }
++
++            } elsif ($active && $directive eq "undef") {
++
++                delete($defs{$argument});
++            }
++
++            next;
++        }
++
++        push(@output, "$line\n") if ($active);
++    }
++
++    die "Unterminated #if in $fileName\n" if (@stack);
++
++    return @output;
++}
++
+ sub readNames
+ {
+     my $namesFile = shift;
+ 
+-    if ($extraDefines eq 0) {
+-        die "Failed to open file: $namesFile" unless open NAMES, $preprocessor . " " . $namesFile . "|" or die;
+-    } else {
+-        die "Failed to open file: $namesFile" unless open NAMES, $preprocessor . " -D" . join(" -D", split(" ", $extraDefines)) . " " . $namesFile . "|" or die;
+-    }
++    my $defines = $extraDefines;
++
++    # make_names.pl uses "0" to mean no extra defines.
++    $defines = "" if (!defined($defines) || $defines eq "0");
++
++    print STDERR
++        "Running internal Perl preprocessing for $namesFile\n";
++
++    my @preprocessed = PreprocessIDLFile(
++        $namesFile,
++        $defines
++    );
+ 
+     my @names = ();
+-    while (<NAMES>) {
+-        next if (m/#/);
+-        next if (m/^[ \t]*$/);
+-        s/-/_/g;
+-        chomp $_;
+-        push @names, $_;
+-    }    
+-    close(NAMES);
+-    
+-    die "Failed to read names from file: $namesFile" unless (scalar(@names));
+-    
+-    return @names
+-}
+-
++
++    foreach my $line (@preprocessed) {
++        next if ($line =~ m/#/);
++        next if ($line =~ m/^[ \t]*$/);
++
++        $line =~ s/-/_/g;
++        chomp($line);
++
++        push(@names, $line);
++    }
++
++    die "Failed to read names from file: $namesFile\n"
++        unless (scalar(@names));
++
++    return @names;
++}
+ sub printMacros
+ {
+     my ($F, $macro, $suffix, @names) = @_;
+--- a/third_party/WebKit/WebCore/xml/XPathGrammar.y
++++ b/third_party/WebKit/WebCore/xml/XPathGrammar.y
+@@ -51,6 +51,7 @@
+ %}
+ 
+ %pure_parser
++%parse-param { void* parserParameter } /* legacy-build: Bison 3 */
+ 
+ %union
+ {
+@@ -69,7 +70,7 @@
+ %{
+ 
+ int xpathyylex(YYSTYPE* yylval) { return Parser::current()->lex(yylval); }
+-void xpathyyerror(const char* str) { }
++void xpathyyerror(void*, const char* str) { }
+     
+ %}
+ 
+--- a/third_party/WebKit/WebCore/xml/XPathParser.cpp
++++ b/third_party/WebKit/WebCore/xml/XPathParser.cpp
+@@ -472,7 +472,7 @@
+     
+     Parser* oldParser = currentParser;
+     currentParser = this;
+-    int parseError = xpathyyparse(this);
++    int parseError = ::xpathyyparse(this);
+     currentParser = oldParser;
+ 
+     if (parseError) {
+--- a/third_party/scons/scons-local-0.98.3/SCons/Platform/win32.py
++++ b/third_party/scons/scons-local-0.98.3/SCons/Platform/win32.py
+@@ -303,6 +303,16 @@
+             env['ENV'][var] = v
+ 
+     env['ENV']['PATHEXT'] = '.COM;.EXE;.BAT;.CMD'
++
++    # legacy-build patch: inherit an externally provisioned MSVC.
++    for _var in ('INCLUDE', 'LIB', 'BISON_PKGDATADIR'):
++        _val = os.environ.get(_var)
++        if _val:
++            env['ENV'][_var] = _val
++    for _dir in os.environ.get('PATH', '').split(os.pathsep):
++        if _dir and os.path.isfile(os.path.join(_dir, 'cl.exe')):
++            env['ENV']['PATH'] = _dir + os.pathsep + env['ENV'].get('PATH', '')
++            break
+     env['OBJPREFIX']      = ''
+     env['OBJSUFFIX']      = '.obj'
+     env['SHOBJPREFIX']    = '$OBJPREFIX'
+--- a/webkit/SConscript
++++ b/webkit/SConscript
+@@ -170,8 +170,8 @@
+       '_CRT_NONSTDC_NO_WARNINGS',
+       '_CRT_NONSTDC_NO_DEPRECATE',
+       ['CRASH', '__debugbreak'],
+-      '_WIN32_WINNT=0x0600',
+-      'WINVER=0x0600',
++      '_WIN32_WINNT=0x0501',
++      'WINVER=0x0501',
+     ])
+ 
+   env.Prepend(
+--- a/webkit/SConscript.port
++++ b/webkit/SConscript.port
+@@ -48,7 +48,7 @@
+ if env['PLATFORM'] == 'win32':
+   # These files aren't win32-specific, they're just files that haven't yet been
+   # made portable.
+-  input_files = [
++  input_files += [
+     '$PORT_DIR/bridge/FrameWin.cpp',
+     '$PORT_DIR/bridge/HistoryWin.cpp',
+     '$PORT_DIR/bridge/PageWin.cpp',
+@@ -98,6 +98,7 @@
+     '$PORT_DIR/platform/graphics/FontWin.cpp',
+     '$PORT_DIR/platform/graphics/GlyphPageTreeNodeWin.cpp',
+     '$PORT_DIR/platform/graphics/GraphicsContextSkia.cpp',
++        '$PORT_DIR/platform/graphics/GraphicsContextPrivate.cpp',  # legacy-build: complex-text + GraphicsContextPrivate
+     '$PORT_DIR/platform/graphics/IconWin.cpp',
+     '$PORT_DIR/platform/graphics/ImageBufferSkia.cpp',
+     '$PORT_DIR/platform/graphics/ImageSkia.cpp',
+@@ -112,7 +113,7 @@
+ 
+ if env['PLATFORM'] == 'win32':
+   # These are extremely win32 specific and will never be ported.
+-  input_files = [
++  input_files += [
+     '$PORT_DIR/platform/graphics/IntPointWin.cpp',
+     '$PORT_DIR/platform/graphics/IntRectWin.cpp',
+     '$PORT_DIR/platform/graphics/IntSizeWin.cpp',
+--- a/webkit/activex_shim/activex_util.cc
++++ b/webkit/activex_shim/activex_util.cc
+@@ -11,6 +11,7 @@
+ #include "base/string_util.h"
+ #include "webkit/activex_shim/npp_impl.h"
+ #include "webkit/activex_shim/activex_plugin.h"
++#include <legacy_sdk_compat.h>
+ 
+ using std::string;
+ using std::wstring;
+@@ -376,7 +377,7 @@
+     case VT_UI4:
+     case VT_UINT: {
+       ScopedVariant tmp;
+-      if (FAILED(VariantChangeType(&tmp, vt, 0, VT_I4)))
++      if (FAILED(LegacyVariantChangeType(&tmp, vt, 0, VT_I4)))
+         return false;
+       npv->type = NPVariantType_Int32;
+       npv->value.intValue = tmp.lVal;
+@@ -389,7 +390,7 @@
+     case VT_R4:
+     case VT_R8: {
+       ScopedVariant tmp;
+-      if (FAILED(VariantChangeType(&tmp, vt, 0, VT_R8)))
++      if (FAILED(LegacyVariantChangeType(&tmp, vt, 0, VT_R8)))
+         return false;
+       npv->type = NPVariantType_Double;
+       npv->value.doubleValue = tmp.dblVal;
+--- a/webkit/activex_shim/web_activex_site.cc
++++ b/webkit/activex_shim/web_activex_site.cc
+@@ -12,6 +12,7 @@
+ #include "webkit/activex_shim/activex_plugin.h"
+ #include "webkit/activex_shim/npp_impl.h"
+ #include "webkit/activex_shim/web_activex_container.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace activex_shim {
+ 
+--- a/webkit/activex_shim_dll/SConscript
++++ b/webkit/activex_shim_dll/SConscript
+@@ -24,7 +24,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/webkit/build/JavaScriptCore/SConscript
++++ b/webkit/build/JavaScriptCore/SConscript
+@@ -127,8 +127,8 @@
+                 ],
+         CPPDEFINES = [
+                 'CRASH=__debugbreak',
+-                '_WIN32_WINNT=0x0600',
+-                'WINVER=0x0600',
++                '_WIN32_WINNT=0x0501',
++                'WINVER=0x0501',
+                 ],
+         CCFLAGS = [
+                 '/TP',
+--- a/webkit/build/V8Bindings/SConscript
++++ b/webkit/build/V8Bindings/SConscript
+@@ -279,7 +279,7 @@
+ # TODO(erg): Get Frame.h ported and half of this should compile. Get whatever
+ #            String.h is referenced below and the other half should compile
+ if env['PLATFORM'] == 'win32':
+-  inputs = [
++  inputs += [
+     '$DERIVED_DIR/V8Clipboard.cpp',
+     '$DERIVED_DIR/V8DOMWindow.cpp',
+     '$DERIVED_DIR/V8HTMLInputElement.cpp',
+--- a/webkit/build/port/SConscript
++++ b/webkit/build/port/SConscript
+@@ -560,9 +560,7 @@
+                '$DERIVED_DIR/%s.h'   % file],
+               ['$WEBKIT_PORT_DIR/%s/%s.y' % (dir, file)],
+               ['$YACC -d -p %s ${SOURCES[0].posix} ' % name +
+-                 '-o ${TARGET.posix}',
+-               Action(create_h_wrapper),
+-               Delete('${TARGETS[1]}pp')])
++                 '--defines=${TARGETS[1].posix} -o ${TARGET.posix}'])  # legacy-build: bison writes the .h directly
+ 
+ BuildYacc(env, 'xml', 'xpathyy', 'XPathGrammar')
+ BuildYacc(env, 'css', 'cssyy',   'CSSGrammar')
+--- a/webkit/glue/plugins/test/SConscript
++++ b/webkit/glue/plugins/test/SConscript
+@@ -46,7 +46,6 @@
+ 
+     LINKFLAGS = [
+         '/INCREMENTAL',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
+--- a/webkit/pending/makeprop.pl
++++ b/webkit/pending/makeprop.pl
+@@ -27,7 +27,7 @@
+ my @names = ();
+ while (<NAMES>) {
+   next if (m/#/);
+-  chomp $_;
++  $_ =~ s/[\r\n]+\z//;  # legacy-build: CR-tolerant
+   next if ($_ eq "");
+   push @names, $_;
+ }
+--- a/webkit/pending/makevalues.pl
++++ b/webkit/pending/makevalues.pl
+@@ -27,7 +27,7 @@
+ my @names = ();
+ while (<NAMES>) {
+   next if (m/#/);
+-  chomp $_;
++  $_ =~ s/[\r\n]+\z//;  # legacy-build: CR-tolerant
+   next if ($_ eq "");
+   push @names, $_;
+ }
+--- a/webkit/port/bindings/scripts/IDLParser.pm
++++ b/webkit/port/bindings/scripts/IDLParser.pm
+@@ -54,6 +54,226 @@
+     return $reference;
+ }
+ 
++
++# Fork-free replacement for gcc -E -P -x c++.
++# WebKit IDL files use a limited set of C preprocessor directives.
++# This avoids spawning gcc from Windows Perl.
++
++sub EvaluatePreprocessorCondition {
++    my ($expression, $defs) = @_;
++
++    my @tokens = $expression =~
++        /(defined|\w+|&&|\|\||[()!])/g;
++
++    my ($parseOr, $parseAnd, $parseNot, $parsePrimary);
++
++    $parsePrimary = sub {
++        my $token = shift(@tokens);
++        return 0 unless defined($token);
++
++        if ($token eq "(") {
++            my $value = $parseOr->();
++            shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            return $value;
++        }
++
++        if ($token eq "defined") {
++            my $name = shift(@tokens);
++
++            if (defined($name) && $name eq "(") {
++                $name = shift(@tokens);
++                shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            }
++
++            return (defined($name) && exists($defs->{$name})) ? 1 : 0;
++        }
++
++        return $token + 0 if ($token =~ /^\d+$/);
++
++        if (@tokens && $tokens[0] eq "(") {
++            my $depth = 0;
++
++            while (@tokens) {
++                my $skipped = shift(@tokens);
++                $depth++ if ($skipped eq "(");
++                $depth-- if ($skipped eq ")");
++                last if ($depth == 0);
++            }
++
++            return 0;
++        }
++
++        my $value = exists($defs->{$token}) ? $defs->{$token} : 0;
++        return ($value =~ /^\d+$/) ? $value + 0 : 0;
++    };
++
++    $parseNot = sub {
++        if (@tokens && $tokens[0] eq "!") {
++            shift(@tokens);
++            return $parseNot->() ? 0 : 1;
++        }
++
++        return $parsePrimary->();
++    };
++
++    $parseAnd = sub {
++        my $value = $parseNot->();
++
++        while (@tokens && $tokens[0] eq "&&") {
++            shift(@tokens);
++            my $right = $parseNot->();
++            $value = ($value && $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    $parseOr = sub {
++        my $value = $parseAnd->();
++
++        while (@tokens && $tokens[0] eq "||") {
++            shift(@tokens);
++            my $right = $parseAnd->();
++            $value = ($value || $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    my $result = $parseOr->();
++
++    die "Unsupported preprocessor expression: $expression\n"
++        if (@tokens);
++
++    return $result ? 1 : 0;
++}
++
++sub PreprocessIDLFile {
++    my ($fileName, $defines) = @_;
++
++    my %defs;
++
++    foreach my $define (split(/\s+/, $defines)) {
++        next unless length($define);
++
++        my ($name, $value) = split(/=/, $define, 2);
++        $defs{$name} = defined($value) ? $value : 1;
++    }
++
++    local *IDLFILE;
++
++    open(IDLFILE, "<$fileName")
++        or die "Could not open $fileName";
++
++    binmode(IDLFILE);
++
++    my $text = do {
++        local $/;
++        <IDLFILE>
++    };
++
++    close(IDLFILE);
++
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    $text =~ s{/\*.*?\*/|//[^\n]*}{ }gs;
++
++    my @output;
++    my @stack;
++    my $active = 1;
++
++    foreach my $line (split(/\n/, $text)) {
++
++        if ($line =~ /^\s*#\s*(\w+)\s*(.*?)\s*$/) {
++
++            my ($directive, $argument) = ($1, $2);
++
++            if ($directive eq "if" ||
++                $directive eq "ifdef" ||
++                $directive eq "ifndef") {
++
++                my $condition = 0;
++
++                if ($active) {
++                    if ($directive eq "if") {
++                        $condition =
++                            EvaluatePreprocessorCondition(
++                                $argument, \%defs);
++
++                    } elsif ($directive eq "ifdef") {
++                        $condition =
++                            exists($defs{$argument}) ? 1 : 0;
++
++                    } else {
++                        $condition =
++                            exists($defs{$argument}) ? 0 : 1;
++                    }
++                }
++
++                push(@stack, {
++                    parentActive => $active,
++                    taken => $condition
++                });
++
++                $active = ($active && $condition) ? 1 : 0;
++
++            } elsif ($directive eq "elif") {
++
++                my $state = $stack[-1]
++                    or die "#elif without #if in $fileName\n";
++
++                if ($state->{parentActive} && !$state->{taken}) {
++                    my $condition =
++                        EvaluatePreprocessorCondition(
++                            $argument, \%defs);
++
++                    $state->{taken} = $condition;
++                    $active = $condition;
++                } else {
++                    $active = 0;
++                }
++
++            } elsif ($directive eq "else") {
++
++                my $state = $stack[-1]
++                    or die "#else without #if in $fileName\n";
++
++                $active =
++                    ($state->{parentActive} && !$state->{taken})
++                    ? 1 : 0;
++
++                $state->{taken} = 1;
++
++            } elsif ($directive eq "endif") {
++
++                my $state = pop(@stack)
++                    or die "#endif without #if in $fileName\n";
++
++                $active = $state->{parentActive};
++
++            } elsif ($active && $directive eq "define") {
++
++                if ($argument =~ /^(\w+)(?:\s+(.*))?$/) {
++                    $defs{$1} = defined($2) ? $2 : "";
++                }
++
++            } elsif ($active && $directive eq "undef") {
++
++                delete($defs{$argument});
++            }
++
++            next;
++        }
++
++        push(@output, "$line\n") if ($active);
++    }
++
++    die "Unterminated #if in $fileName\n" if (@stack);
++
++    return @output;
++}
++
+ # Returns the parsed 'idlDocument'
+ sub Parse
+ {
+@@ -72,9 +292,7 @@
+ 
+     print " | *** Starting to parse $fileName...\n |\n" unless $beQuiet;
+ 
+-    open FILE, $preprocessor . " " . join(" ", (map { "-D$_" } split(/ /, $defines))) . " ". $fileName . "|" or die "Could not open $fileName";
+-    my @documentContent = <FILE>;
+-    close FILE;
++    my @documentContent = PreprocessIDLFile($fileName, $defines);
+ 
+     my $dataAvailable = 0;
+ 
+--- a/webkit/tools/npapi_layout_test_plugin/SConscript
++++ b/webkit/tools/npapi_layout_test_plugin/SConscript
+@@ -29,7 +29,6 @@
+     ],
+ 
+     LINKFLAGS = [
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
+--- a/webkit/tools/test_shell/SConscript
++++ b/webkit/tools/test_shell/SConscript
+@@ -70,7 +70,6 @@
+ 
+     LINKFLAGS = [
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
+diff --git a/legacy-compat/include/dwmapi.h b/legacy-compat/include/dwmapi.h
+new file mode 100644
+index 0000000..06e218a
+--- /dev/null
++++ b/legacy-compat/include/dwmapi.h
+@@ -0,0 +1,58 @@
++// Legacy replacement for the Vista SDK's <dwmapi.h>.
++//
++// The real header declares functions imported from dwmapi.lib, which only
++// exists on Windows Vista+. This shim resolves the few DWM entry points
++// Chromium uses at runtime with LoadLibrary/GetProcAddress, so the binary
++// has no static dependency on dwmapi.dll and simply reports "no composition"
++// on Windows 2000/XP and 9x.
++#ifndef LEGACY_DWMAPI_SHIM_H_
++#define LEGACY_DWMAPI_SHIM_H_
++
++#include <windows.h>
++#include <uxtheme.h>  // MARGINS
++
++#ifndef E_NOTIMPL
++#define E_NOTIMPL ((HRESULT)0x80004001L)
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++__inline FARPROC LegacyDwm_GetProc(const char* name) {
++  static HMODULE dwm = NULL;
++  static int tried = 0;
++  if (!tried) {
++    tried = 1;
++    dwm = LoadLibraryA("dwmapi.dll");
++  }
++  return dwm ? GetProcAddress(dwm, name) : NULL;
++}
++
++__inline HRESULT DwmIsCompositionEnabled(BOOL* pfEnabled) {
++  typedef HRESULT (WINAPI *Fn)(BOOL*);
++  Fn fn = (Fn)LegacyDwm_GetProc("DwmIsCompositionEnabled");
++  if (pfEnabled)
++    *pfEnabled = FALSE;
++  return fn ? fn(pfEnabled) : E_NOTIMPL;
++}
++
++__inline BOOL DwmDefWindowProc(HWND hwnd, UINT msg, WPARAM wParam,
++                               LPARAM lParam, LRESULT* plResult) {
++  typedef BOOL (WINAPI *Fn)(HWND, UINT, WPARAM, LPARAM, LRESULT*);
++  Fn fn = (Fn)LegacyDwm_GetProc("DwmDefWindowProc");
++  return fn ? fn(hwnd, msg, wParam, lParam, plResult) : FALSE;
++}
++
++__inline HRESULT DwmExtendFrameIntoClientArea(HWND hwnd,
++                                              const MARGINS* pMarInset) {
++  typedef HRESULT (WINAPI *Fn)(HWND, const MARGINS*);
++  Fn fn = (Fn)LegacyDwm_GetProc("DwmExtendFrameIntoClientArea");
++  return fn ? fn(hwnd, pMarInset) : E_NOTIMPL;
++}
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // LEGACY_DWMAPI_SHIM_H_
+diff --git a/legacy-compat/include/legacy_sdk_compat.h b/legacy-compat/include/legacy_sdk_compat.h
+new file mode 100644
+index 0000000..44d472f
+--- /dev/null
++++ b/legacy-compat/include/legacy_sdk_compat.h
+@@ -0,0 +1,238 @@
++// Fallback definitions for Windows Vista+ SDK constants/types that Chromium
++// 0.2 references at compile time. Everything is guarded, so a newer SDK's real
++// definitions win if they exist. At runtime these code paths are already
++// gated behind win_util::GetWinVersion() checks.
++#ifndef LEGACY_SDK_COMPAT_H_
++#define LEGACY_SDK_COMPAT_H_
++
++#include <windows.h>
++
++#include <oleauto.h>
++
++#ifndef SPI_GETCLEARTYPE
++#define SPI_GETCLEARTYPE 0x1048
++#endif
++
++// Older Platform SDKs declare VariantChangeType's source argument
++// as non-const. Make a local copy to preserve const correctness.
++static inline HRESULT LegacyVariantChangeType(
++    VARIANTARG *pvargDest,
++    const VARIANTARG *pvarSrc,
++    USHORT wFlags,
++    VARTYPE vt)
++{
++    VARIANTARG source_copy = *pvarSrc;
++
++    return ::VariantChangeType(
++        pvargDest,
++        &source_copy,
++        wFlags,
++        vt);
++}
++
++// getaddrinfo flag missing from some older Windows Platform SDK headers.
++// AI_ADDRCONFIG is defined by the Winsock headers as 0x0400.
++#ifndef AI_ADDRCONFIG
++#define AI_ADDRCONFIG 0x0400
++#endif
++
++// MapVirtualKey mapping types absent from some older Platform SDK packs.
++// Values are the documented WinUser.h constants.
++#ifndef MAPVK_VK_TO_VSC
++#define MAPVK_VK_TO_VSC 0
++#endif
++#ifndef MAPVK_VSC_TO_VK
++#define MAPVK_VSC_TO_VK 1
++#endif
++#ifndef MAPVK_VK_TO_CHAR
++#define MAPVK_VK_TO_CHAR 2
++#endif
++#ifndef MAPVK_VSC_TO_VK_EX
++#define MAPVK_VSC_TO_VK_EX 3
++#endif
++#ifndef MAPVK_VK_TO_VSC_EX
++#define MAPVK_VK_TO_VSC_EX 4
++#endif
++
++#ifndef PROCESS_QUERY_LIMITED_INFORMATION
++#define PROCESS_QUERY_LIMITED_INFORMATION (0x1000)
++#endif
++#ifndef THREAD_SET_LIMITED_INFORMATION
++#define THREAD_SET_LIMITED_INFORMATION (0x0400)
++#endif
++#ifndef THREAD_QUERY_LIMITED_INFORMATION
++#define THREAD_QUERY_LIMITED_INFORMATION (0x0800)
++#endif
++
++// Mandatory integrity labels (Vista+). SECURITY_MANDATORY_LABEL_AUTHORITY is
++// used as the marker for "this SDK already knows about integrity levels".
++#ifndef SECURITY_MANDATORY_LABEL_AUTHORITY
++#ifndef LABEL_SECURITY_INFORMATION
++#define LABEL_SECURITY_INFORMATION (0x00000010L)
++#endif
++#ifndef SDDL_MANDATORY_LABEL
++#define SDDL_MANDATORY_LABEL TEXT("ML")
++#endif
++#ifndef SDDL_NO_WRITE_UP
++#define SDDL_NO_WRITE_UP TEXT("NW")
++#endif
++#ifndef SDDL_NO_READ_UP
++#define SDDL_NO_READ_UP TEXT("NR")
++#endif
++#ifndef SDDL_NO_EXECUTE_UP
++#define SDDL_NO_EXECUTE_UP TEXT("NX")
++#endif
++#ifndef SE_GROUP_INTEGRITY
++#define SE_GROUP_INTEGRITY (0x00000020L)
++#endif
++#ifndef SE_GROUP_INTEGRITY_ENABLED
++#define SE_GROUP_INTEGRITY_ENABLED (0x00000040L)
++#endif
++// TokenIntegrityLevel is value 25 of TOKEN_INFORMATION_CLASS.
++#define TokenIntegrityLevel ((TOKEN_INFORMATION_CLASS)25)
++typedef struct _TOKEN_MANDATORY_LABEL {
++  SID_AND_ATTRIBUTES Label;
++} TOKEN_MANDATORY_LABEL, *PTOKEN_MANDATORY_LABEL;
++#endif  // !SECURITY_MANDATORY_LABEL_AUTHORITY
++
++// ---- Shell (XP SP2 / Vista) --------------------------------------------
++#ifndef SEE_MASK_NOZONECHECKS
++#define SEE_MASK_NOZONECHECKS (0x00800000)
++#endif
++#ifndef LOAD_LIBRARY_AS_IMAGE_RESOURCE
++#define LOAD_LIBRARY_AS_IMAGE_RESOURCE (0x00000020)
++#endif
++#ifndef LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE
++#define LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE (0x00000040)
++#endif
++#ifndef MUI_LANGUAGE_ID
++#define MUI_LANGUAGE_ID   0x4
++#endif
++#ifndef MUI_LANGUAGE_NAME
++#define MUI_LANGUAGE_NAME 0x8
++#endif
++
++#ifndef SECURITY_MANDATORY_LABEL_AUTHORITY
++#ifdef __cplusplus
++#include <shlobj.h>
++
++// Vista-style PIDL typedefs (used by SHOpenFolderAndSelectItems wrappers).
++typedef LPCITEMIDLIST PCIDLIST_ABSOLUTE;
++typedef LPCITEMIDLIST* PCUITEMID_CHILD_ARRAY;
++
++// IApplicationAssociationRegistration (Vista default-programs API). The
++// class is only ever instantiated after a runtime Vista version check; on
++// older systems CoCreateInstance simply fails.
++typedef enum LEGACY_ASSOCIATIONLEVEL {
++  AL_MACHINE,
++  AL_EFFECTIVE,
++  AL_USER
++} ASSOCIATIONLEVEL;
++
++typedef enum LEGACY_ASSOCIATIONTYPE {
++  AT_FILEEXTENSION,
++  AT_URLPROTOCOL,
++  AT_STARTMENUCLIENT,
++  AT_MIMETYPE
++} ASSOCIATIONTYPE;
++
++struct __declspec(uuid("4e530b0a-e611-4c77-a3ac-9031d022281b"))
++IApplicationAssociationRegistration : public IUnknown {
++  virtual HRESULT STDMETHODCALLTYPE QueryCurrentDefault(
++      LPCWSTR pszQuery, ASSOCIATIONTYPE atQueryType,
++      ASSOCIATIONLEVEL alQueryLevel, LPWSTR* ppszAssociation) = 0;
++  virtual HRESULT STDMETHODCALLTYPE QueryAppIsDefault(
++      LPCWSTR pszQuery, ASSOCIATIONTYPE atQueryType,
++      ASSOCIATIONLEVEL alQueryLevel, LPCWSTR pszAppRegistryName,
++      BOOL* pfDefault) = 0;
++  virtual HRESULT STDMETHODCALLTYPE QueryAppIsDefaultAll(
++      ASSOCIATIONLEVEL alQueryLevel, LPCWSTR pszAppRegistryName,
++      BOOL* pfDefault) = 0;
++  virtual HRESULT STDMETHODCALLTYPE SetAppAsDefault(
++      LPCWSTR pszAppRegistryName, LPCWSTR pszSet,
++      ASSOCIATIONTYPE atSetType) = 0;
++  virtual HRESULT STDMETHODCALLTYPE SetAppAsDefaultAll(
++      LPCWSTR pszAppRegistryName) = 0;
++  virtual HRESULT STDMETHODCALLTYPE ClearUserAssociations(void) = 0;
++};
++
++static const CLSID CLSID_ApplicationAssociationRegistration = {
++    0x591209c7, 0x767b, 0x42b2,
++    {0x9f, 0xba, 0x44, 0xee, 0x46, 0x15, 0xf2, 0xc7}};
++
++// psapi.h working-set structures (Vista SDK additions).
++#include <psapi.h>
++typedef union _PSAPI_WORKING_SET_BLOCK {
++  ULONG_PTR Flags;
++  struct {
++    ULONG_PTR Protection : 5;
++    ULONG_PTR ShareCount : 3;
++    ULONG_PTR Shared : 1;
++    ULONG_PTR Reserved : 3;
++#if defined(_WIN64)
++    ULONG_PTR VirtualPage : 52;
++#else
++    ULONG_PTR VirtualPage : 20;
++#endif
++  };
++} PSAPI_WORKING_SET_BLOCK, *PPSAPI_WORKING_SET_BLOCK;
++
++typedef struct _PSAPI_WORKING_SET_INFORMATION {
++  ULONG_PTR NumberOfEntries;
++  PSAPI_WORKING_SET_BLOCK WorkingSetInfo[1];
++} PSAPI_WORKING_SET_INFORMATION, *PPSAPI_WORKING_SET_INFORMATION;
++#endif  // __cplusplus
++#ifndef LEGACY_MCGRIDINFO_DEFINED
++#define LEGACY_MCGRIDINFO_DEFINED
++typedef struct tagMCGRIDINFO {
++  UINT cbSize;
++  DWORD dwPart;
++  DWORD dwFlags;
++  int iCalendar;
++  int iRow;
++  int iCol;
++  BOOL bSelected;
++  SYSTEMTIME stStart;
++  SYSTEMTIME stEnd;
++  RECT rc;
++  PWSTR pszName;
++  size_t cchName;
++} MCGRIDINFO, *PMCGRIDINFO;
++#endif
++
++#ifndef LEGACY_DATETIMEPICKERINFO_DEFINED
++#define LEGACY_DATETIMEPICKERINFO_DEFINED
++typedef struct tagDATETIMEPICKERINFO {
++  DWORD cbSize;
++  RECT rcCheck;
++  DWORD stateCheck;
++  RECT rcButton;
++  DWORD stateButton;
++  HWND hwndEdit;
++  HWND hwndUD;
++  HWND hwndDropDown;
++} DATETIMEPICKERINFO, *LPDATETIMEPICKERINFO;
++#endif
++#endif  // !SECURITY_MANDATORY_LABEL_AUTHORITY
++#include <shlobj.h>
++#ifndef WM_GETTITLEBARINFOEX
++#define WM_GETTITLEBARINFOEX 0x033F
++#endif
++#ifndef LEGACY_TITLEBARINFOEX_DEFINED
++#define LEGACY_TITLEBARINFOEX_DEFINED
++typedef struct tagTITLEBARINFOEX {
++  DWORD cbSize;
++  RECT  rcTitleBar;
++  DWORD rgstate[6];
++  RECT  rgrect[6];
++} TITLEBARINFOEX, *PTITLEBARINFOEX, *LPTITLEBARINFOEX;
++#endif
++// ATL 8.0 SP1 (widberg/msvc8.0) does not define PROP_ENTRY_TYPE
++// (added in ATL 7.1). Chromium 0.2's IConnectionPointImpl property
++// maps use it. Alias the 4-arg form to the 3-arg PROP_ENTRY that
++// this ATL does provide. The alias is textual, so PROP_ENTRY only
++// needs to be defined at the USE site (after <atlcom.h>), not here.
++#ifndef PROP_ENTRY_TYPE
++#define PROP_ENTRY_TYPE(desc, dispid, clsid, vt) PROP_ENTRY(desc, dispid, clsid)
++#endif
++#endif  // LEGACY_SDK_COMPAT_H_
+diff --git a/legacy-compat/include/vsstyle.h b/legacy-compat/include/vsstyle.h
+new file mode 100644
+index 0000000..9c250b6
+--- /dev/null
++++ b/legacy-compat/include/vsstyle.h
+@@ -0,0 +1,1780 @@
++/*
++ This Software is provided under the Zope Public License (ZPL) Version 2.1.
++
++ Copyright (C) 2011 Piotr Caban for CodeWeavers
++
++ See the AUTHORS file for the list of contributors to the mingw-w64 project.
++
++ This license has been certified as open source. It has also been designated
++ as GPL compatible by the Free Software Foundation (FSF).
++
++ Redistribution and use in source and binary forms, with or without
++ modification, are permitted provided that the following conditions are met:
++
++   1. Redistributions in source code must retain the accompanying copyright
++      notice, this list of conditions, and the following disclaimer.
++   2. Redistributions in binary form must reproduce the accompanying
++      copyright notice, this list of conditions, and the following disclaimer
++      in the documentation and/or other materials provided with the
++      distribution.
++   3. Names of the copyright holders must not be used to endorse or promote
++      products derived from this software without prior written permission
++      from the copyright holders.
++   4. The right to distribute this software or to use it for any purpose does
++      not give you the right to use Servicemarks (sm) or Trademarks (tm) of
++      the copyright holders.  Use of them is covered by separate agreement
++      with the copyright holders.
++   5. If any files are modified, you must cause the modified files to carry
++      prominent notices stating that you changed the files and the date of
++      any change.
++
++ Disclaimer
++
++ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY EXPRESSED
++ OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
++ OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
++ EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY DIRECT, INDIRECT,
++ INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, 
++ OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
++ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
++ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
++ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++*/
++
++#ifndef __VSSTYLE_H__
++#define __VSSTYLE_H__
++
++
++#define TMTVS_RESERVEDLOW 100000
++#define TMTVS_RESERVEDHIGH 19999
++
++/* AEROWIZARDSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_AEROWIZARDSTYLE (const WCHAR []){'A','E','R','O','W','I','Z','A','R','D','S','T','Y','L','E',0}
++#define VSCLASS_AEROWIZARD (const WCHAR []){'A','E','R','O','W','I','Z','A','R','D',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_AEROWIZARDSTYLE L"AEROWIZARDSTYLE"
++#define VSCLASS_AEROWIZARD L"AEROWIZARD"
++#else
++static const WCHAR VSCLASS_AEROWIZARDSTYLE[] = {'A','E','R','O','W','I','Z','A','R','D','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_AEROWIZARD [] = {'A','E','R','O','W','I','Z','A','R','D',0};
++#endif
++
++enum AEROWIZARDPARTS {
++    AW_TITLEBAR = 1,
++    AW_HEADERAREA = 2,
++    AW_CONTENTAREA = 3,
++    AW_COMMANDAREA = 4,
++    AW_BUTTON = 5
++};
++
++#define AEROWIZARDSTYLEPARTS AEROWIZARDPARTS;
++
++enum TITLEBARSTATES {
++    AW_S_TITLEBAR_ACTIVE = 1,
++    AW_S_TITLEBAR_INACTIVE = 2
++};
++
++enum HEADERAREASTATES {
++    AW_S_HEADERAREA_NOMARGIN = 1
++};
++
++enum CONTENTAREASTATES {
++    AW_S_CONTENTAREA_NOMARGIN = 1
++};
++
++/* BUTTONSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_BUTTONSTYLE (const WCHAR []){'B','U','T','T','O','N','S','T','Y','L','E',0}
++#define VSCLASS_BUTTON (const WCHAR []){'B','U','T','T','O','N',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_BUTTONSTYLE L"BUTTONSTYLE"
++#define VSCLASS_BUTTON L"BUTTON"
++#else
++static const WCHAR VSCLASS_BUTTONSTYLE [] = {'B','U','T','T','O','N','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_BUTTON [] = {'B','U','T','T','O','N',0};
++#endif
++
++enum BUTTONPARTS {
++    BP_PUSHBUTTON = 1,
++    BP_RADIOBUTTON = 2,
++    BP_CHECKBOX = 3,
++    BP_GROUPBOX = 4,
++    BP_USERBUTTON = 5,
++    BP_COMMANDLINK = 6,
++    BP_COMMANDLINKGLYPH = 7
++};
++
++#define BUTTONSTYLEPARTS BUTTONPARTS;
++
++enum PUSHBUTTONSTATES {
++    PBS_NORMAL = 1,
++    PBS_HOT = 2,
++    PBS_PRESSED = 3,
++    PBS_DISABLED = 4,
++    PBS_DEFAULTED = 5,
++    PBS_DEFAULTED_ANIMATING = 6
++};
++
++enum RADIOBUTTONSTATES {
++    RBS_UNCHECKEDNORMAL = 1,
++    RBS_UNCHECKEDHOT = 2,
++    RBS_UNCHECKEDPRESSED = 3,
++    RBS_UNCHECKEDDISABLED = 4,
++    RBS_CHECKEDNORMAL = 5,
++    RBS_CHECKEDHOT = 6,
++    RBS_CHECKEDPRESSED = 7,
++    RBS_CHECKEDDISABLED = 8
++};
++
++enum CHECKBOXSTATES {
++    CBS_UNCHECKEDNORMAL = 1,
++    CBS_UNCHECKEDHOT = 2,
++    CBS_UNCHECKEDPRESSED = 3,
++    CBS_UNCHECKEDDISABLED = 4,
++    CBS_CHECKEDNORMAL = 5,
++    CBS_CHECKEDHOT = 6,
++    CBS_CHECKEDPRESSED = 7,
++    CBS_CHECKEDDISABLED = 8,
++    CBS_MIXEDNORMAL = 9,
++    CBS_MIXEDHOT = 10,
++    CBS_MIXEDPRESSED = 11,
++    CBS_MIXEDDISABLED = 12,
++    CBS_IMPLICITNORMAL = 13,
++    CBS_IMPLICITHOT = 14,
++    CBS_IMPLICITPRESSED = 15,
++    CBS_IMPLICITDISABLED = 16,
++    CBS_EXCLUDEDNORMAL = 17,
++    CBS_EXCLUDEDHOT = 18,
++    CBS_EXCLUDEDPRESSED = 19,
++    CBS_EXCLUDEDDISABLED = 20
++};
++
++enum GROUPBOXSTATES {
++    GBS_NORMAL = 1,
++    GBS_DISABLED = 2
++};
++
++enum COMMANDLINKSTATES {
++    CMDLS_NORMAL = 1,
++    CMDLS_HOT = 2,
++    CMDLS_PRESSED = 3,
++    CMDLS_DISABLED = 4,
++    CMDLS_DEFAULTED = 5,
++    CMDLS_DEFAULTED_ANIMATING = 6
++};
++
++enum COMMANDLINKGLYPHSTATES {
++    CMDLGS_NORMAL = 1,
++    CMDLGS_HOT = 2,
++    CMDLGS_PRESSED = 3,
++    CMDLGS_DISABLED = 4,
++    CMDLGS_DEFAULTED = 5
++};
++
++/* COMBOBOXSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_COMBOBOXSTYLE (const WCHAR []){'C','O','M','B','O','B','O','X','S','T','Y','L','E',0}
++#define VSCLASS_COMBOBOX (const WCHAR []){'C','O','M','B','O','B','O','X',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_COMBOBOXSTYLE L"COMBOBOXSTYLE"
++#define VSCLASS_COMBOBOX L"COMBOBOX"
++#else
++static const WCHAR VSCLASS_COMBOBOXSTYLE [] = {'C','O','M','B','O','B','O','X','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_COMBOBOX [] = {'C','O','M','B','O','B','O','X',0};
++#endif
++
++enum COMBOBOXPARTS {
++    CP_DROPDOWNBUTTON = 1,
++    CP_BACKGROUND = 2,
++    CP_TRANSPARENTBACKGROUND = 3,
++    CP_BORDER = 4,
++    CP_READONLY = 5,
++    CP_DROPDOWNBUTTONRIGHT = 6,
++    CP_DROPDOWNBUTTONLEFT = 7,
++    CP_CUEBANNER = 8
++};
++
++#define COMBOBOXSTYLEPARTS COMBOBOXPARTS;
++
++enum COMBOBOXSTYLESTATES {
++    CBXS_NORMAL = 1,
++    CBXS_HOT = 2,
++    CBXS_PRESSED = 3,
++    CBXS_DISABLED = 4
++};
++
++enum DROPDOWNBUTTONRIGHTSTATES {
++    CBXSR_NORMAL = 1,
++    CBXSR_HOT = 2,
++    CBXSR_PRESSED = 3,
++    CBXSR_DISABLED = 4
++};
++
++enum DROPDOWNBUTTONLEFTSTATES {
++    CBXSL_NORMAL = 1,
++    CBXSL_HOT = 2,
++    CBXSL_PRESSED = 3,
++    CBXSL_DISABLED = 4
++};
++
++enum TRANSPARENTBACKGROUNDSTATES {
++    CBTBS_NORMAL = 1,
++    CBTBS_HOT = 2,
++    CBTBS_DISABLED = 3,
++    CBTBS_FOCUSED = 4
++};
++
++enum BORDERSTATES {
++    CBB_NORMAL = 1,
++    CBB_HOT = 2,
++    CBB_FOCUSED = 3,
++    CBB_DISABLED = 4
++};
++
++enum READONLYSTATES {
++    CBRO_NORMAL = 1,
++    CBRO_HOT = 2,
++    CBRO_PRESSED = 3,
++    CBRO_DISABLED = 4
++};
++
++enum CUEBANNERSTATES {
++    CBCB_NORMAL = 1,
++    CBCB_HOT = 2,
++    CBCB_PRESSED = 3,
++    CBCB_DISABLED = 4
++};
++
++/* COMMUNICATIONSSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_COMMUNICATIONSSTYLE (const WCHAR []){'C','O','M','M','U','N','I','C','A','T','I','O','N','S','S','T','Y','L','E',0}
++#define VSCLASS_COMMUNICATIONS (const WCHAR []){'C','O','M','M','U','N','I','C','A','T','I','O','N','S',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_COMMUNICATIONSSTYLE L"COMMUNICATIONSSTYLE"
++#define VSCLASS_COMMUNICATIONS L"COMMUNICATIONS"
++#else
++static const WCHAR VSCLASS_COMMUNICATIONSSTYLE [] = {'C','O','M','M','U','N','I','C','A','T','I','O','N','S','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_COMMUNICATIONS [] = {'C','O','M','M','U','N','I','C','A','T','I','O','N','S',0};
++#endif
++
++enum COMMUNICATIONSPARTS {
++    CSST_TAB = 1
++};
++
++#define COMMUNICATIONSSTYLEPARTS COMMUNICATIONSPARTS;
++
++enum TABSTATES {
++    CSTB_NORMAL = 1,
++    CSTB_HOT = 2,
++    CSTB_SELECTED = 3
++};
++
++/* CONTROLPANELSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_CONTROLPANELSTYLE (const WCHAR []){'C','O','N','T','R','O','L','P','A','N','E','L','S','T','Y','L','E',0}
++#define VSCLASS_CONTROLPANEL (const WCHAR []){'C','O','N','T','R','O','L','P','A','N','E','L',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_CONTROLPANELSTYLE L"CONTROLPANELSTYLE"
++#define VSCLASS_CONTROLPANEL L"CONTROLPANEL"
++#else
++static const WCHAR VSCLASS_CONTROLPANELSTYLE [] = {'C','O','N','T','R','O','L','P','A','N','E','L','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_CONTROLPANEL [] = {'C','O','N','T','R','O','L','P','A','N','E','L',0};
++#endif
++
++enum CONTROLPANELPARTS {
++    CPANEL_NAVIGATIONPANE = 1,
++    CPANEL_CONTENTPANE = 2,
++    CPANEL_NAVIGATIONPANELABEL = 3,
++    CPANEL_CONTENTPANELABEL = 4,
++    CPANEL_TITLE = 5,
++    CPANEL_BODYTEXT = 6,
++    CPANEL_HELPLINK = 7,
++    CPANEL_TASKLINK = 8,
++    CPANEL_GROUPTEXT = 9,
++    CPANEL_CONTENTLINK = 10,
++    CPANEL_SECTIONTITLELINK = 11,
++    CPANEL_LARGECOMMANDAREA = 12,
++    CPANEL_SMALLCOMMANDAREA = 13,
++    CPANEL_BUTTON = 14,
++    CPANEL_MESSAGETEXT = 15,
++    CPANEL_NAVIGATIONPANELINE = 16,
++    CPANEL_CONTENTPANELINE = 17,
++    CPANEL_BANNERAREA = 18,
++    CPANEL_BODYTITLE = 19
++};
++
++#define CONTROLPANELSTYLEPARTS CONTROLPANELPARTS;
++
++enum HELPLINKSTATES {
++    CPHL_NORMAL = 1,
++    CPHL_HOT = 2,
++    CPHL_PRESSED = 3,
++    CPHL_DISABLED = 4
++};
++
++enum TASKLINKSTATES {
++    CPTL_NORMAL = 1,
++    CPTL_HOT = 2,
++    CPTL_PRESSED = 3,
++    CPTL_DISABLED = 4,
++    CPTL_PAGE = 5
++};
++
++enum CONTENTLINKSTATES {
++    CPCL_NORMAL = 1,
++    CPCL_HOT = 2,
++    CPCL_PRESSED = 3,
++    CPCL_DISABLED = 4
++};
++
++enum SECTIONTITLELINKSTATES {
++    CPSTL_NORMAL = 1,
++    CPSTL_HOT = 2
++};
++
++/* DATEPICKERSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_DATEPICKERSTYLE (const WCHAR []){'D','A','T','E','P','I','C','K','E','R','S','T','Y','L','E',0}
++#define VSCLASS_DATEPICKER (const WCHAR []){'D','A','T','E','P','I','C','K','E','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_DATEPICKERSTYLE L"DATEPICKERSTYLE"
++#define VSCLASS_DATEPICKER L"DATEPICKER"
++#else
++static const WCHAR VSCLASS_DATEPICKERSTYLE[] = {'D','A','T','E','P','I','C','K','E','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_DATEPICKER [] = {'D','A','T','E','P','I','C','K','E','R',0};
++#endif
++
++enum DATEPICKERPARTS {
++    DP_DATETEXT = 1,
++    DP_DATEBORDER = 2,
++    DP_SHOWCALENDARBUTTONRIGHT = 3
++};
++
++#define DATEPICKERSTYLEPARTS DATEPICKERPARTS;
++
++enum DATETEXTSTATES {
++    DPDT_NORMAL = 1,
++    DPDT_DISABLED = 2,
++    DPDT_SELECTED = 3
++};
++
++enum DATEBORDERSTATES {
++    DPDB_NORMAL = 1,
++    DPDB_HOT = 2,
++    DPDB_FOCUSED = 3,
++    DPDB_DISABLED = 4
++};
++
++enum SHOWCALENDARBUTTONRIGHTSTATES {
++    DPSCBR_NORMAL = 1,
++    DPSCBR_HOT = 2,
++    DPSCBR_PRESSED = 3,
++    DPSCBR_DISABLED = 4
++};
++
++/* DRAGDROPSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_DRAGDROPSTYLE (const WCHAR []){'D','R','A','G','D','R','O','P','S','T','Y','L','E',0}
++#define VSCLASS_DRAGDROP (const WCHAR []){'D','R','A','G','D','R','O','P',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_DRAGDROPSTYLE L"DRAGDROPSTYLE"
++#define VSCLASS_DRAGDROP L"DRAGDROP"
++#else
++static const WCHAR VSCLASS_DRAGDROPSTYLE [] = {'D','R','A','G','D','R','O','P','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_DRAGDROP [] = {'D','R','A','G','D','R','O','P',0};
++#endif
++
++enum DRAGDROPPARTS {
++    DD_COPY = 1,
++    DD_MOVE = 2,
++    DD_UPDATEMETADATA = 3,
++    DD_CREATELINK = 4,
++    DD_WARNING = 5,
++    DD_NONE = 6,
++    DD_IMAGEBG = 7,
++    DD_TEXTBG = 8
++};
++
++#define DRAGDROPSTYLEPARTS DRAGDROPPARTS;
++
++enum COPYSTATES {
++    DDCOPY_HIGHLIGHT = 1,
++    DDCOPY_NOHIGHLIGHT = 2
++};
++
++enum MOVESTATES {
++    DDMOVE_HIGHLIGHT = 1,
++    DDMOVE_NOHIGHLIGHT = 2
++};
++
++enum UPDATEMETADATASTATES {
++    DDUPDATEMETADATA_HIGHLIGHT = 1,
++    DDUPDATEMETADATA_NOHIGHLIGHT = 2
++};
++
++enum CREATELINKSTATES {
++    DDCREATELINK_HIGHLIGHT = 1,
++    DDCREATELINK_NOHIGHLIGHT = 2
++};
++
++enum WARNINGSTATES {
++    DDWARNING_HIGHLIGHT = 1,
++    DDWARNING_NOHIGHLIGHT = 2
++};
++
++enum NONESTATES {
++    DDNONE_HIGHLIGHT = 1,
++    DDNONE_NOHIGHLIGHT = 2
++};
++
++/* EDITSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_EDITSTYLE (const WCHAR []){'E','D','I','T','S','T','Y','L','E',0}
++#define VSCLASS_EDIT (const WCHAR []){'E','D','I','T',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_EDITSTYLE L"EDITSTYLE"
++#define VSCLASS_EDIT L"EDIT"
++#else
++static const WCHAR VSCLASS_EDITSTYLE [] = {'E','D','I','T','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_EDIT [] = {'E','D','I','T',0};
++#endif
++
++enum EDITPARTS {
++    EP_EDITTEXT = 1,
++    EP_CARET = 2,
++    EP_BACKGROUND = 3,
++    EP_PASSWORD = 4,
++    EP_BACKGROUNDWITHBORDER = 5,
++    EP_EDITBORDER_NOSCROLL = 6,
++    EP_EDITBORDER_HSCROLL = 7,
++    EP_EDITBORDER_VSCROLL = 8,
++    EP_EDITBORDER_HVSCROLL = 9
++};
++
++#define EDITSTYLEPARTS EDITPARTS;
++
++enum EDITTEXTSTATES {
++    ETS_NORMAL = 1,
++    ETS_HOT = 2,
++    ETS_SELECTED = 3,
++    ETS_DISABLED = 4,
++    ETS_FOCUSED = 5,
++    ETS_READONLY = 6,
++    ETS_ASSIST = 7,
++    ETS_CUEBANNER = 8
++};
++
++enum BACKGROUNDSTATES {
++    EBS_NORMAL = 1,
++    EBS_HOT = 2,
++    EBS_DISABLED = 3,
++    EBS_FOCUSED = 4,
++    EBS_READONLY = 5,
++    EBS_ASSIST = 6
++};
++
++enum BACKGROUNDWITHBORDERSTATES {
++    EBWBS_NORMAL = 1,
++    EBWBS_HOT = 2,
++    EBWBS_DISABLED = 3,
++    EBWBS_FOCUSED = 4
++};
++
++enum EDITBORDER_NOSCROLLSTATES {
++    EPSN_NORMAL = 1,
++    EPSN_HOT = 2,
++    EPSN_FOCUSED = 3,
++    EPSN_DISABLED = 4
++};
++
++enum EDITBORDER_HSCROLLSTATES {
++    EPSH_NORMAL = 1,
++    EPSH_HOT = 2,
++    EPSH_FOCUSED = 3,
++    EPSH_DISABLED = 4
++};
++
++enum EDITBORDER_VSCROLLSTATES {
++    EPSV_NORMAL = 1,
++    EPSV_HOT = 2,
++    EPSV_FOCUSED = 3,
++    EPSV_DISABLED = 4
++};
++
++enum EDITBORDER_HVSCROLLSTATES {
++    EPSHV_NORMAL = 1,
++    EPSHV_HOT = 2,
++    EPSHV_FOCUSED = 3,
++    EPSHV_DISABLED = 4
++};
++
++/* EXPLORERBARSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_EXPLORERBARSTYLE (const WCHAR []){'E','X','P','L','O','R','E','R','B','A','R','S','T','Y','L','E',0}
++#define VSCLASS_EXPLORERBAR (const WCHAR []){'E','X','P','L','O','R','E','R','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_EXPLORERBARSTYLE L"EXPLORERBARSTYLE"
++#define VSCLASS_EXPLORERBAR L"EXPLORERBAR"
++#else
++static const WCHAR VSCLASS_EXPLORERBARSTYLE [] = {'E','X','P','L','O','R','E','R','B','A','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_EXPLORERBAR [] = {'E','X','P','L','O','R','E','R','B','A','R',0};
++#endif
++
++enum EXPLORERBARPARTS {
++    EBP_HEADERBACKGROUND = 1,
++    EBP_HEADERCLOSE = 2,
++    EBP_HEADERPIN = 3,
++    EBP_IEBARMENU = 4,
++    EBP_NORMALGROUPBACKGROUND = 5,
++    EBP_NORMALGROUPCOLLAPSE = 6,
++    EBP_NORMALGROUPEXPAND = 7,
++    EBP_NORMALGROUPHEAD = 8,
++    EBP_SPECIALGROUPBACKGROUND = 9,
++    EBP_SPECIALGROUPCOLLAPSE = 10,
++    EBP_SPECIALGROUPEXPAND = 11,
++    EBP_SPECIALGROUPHEAD = 12
++};
++
++#define EXPLORERBARSTYLEPARTS EXPLORERBARPARTS;
++
++enum HEADERCLOSESTATES {
++    EBHC_NORMAL = 1,
++    EBHC_HOT = 2,
++    EBHC_PRESSED = 3
++};
++
++enum HEADERPINSTATES {
++    EBHP_NORMAL = 1,
++    EBHP_HOT = 2,
++    EBHP_PRESSED = 3,
++    EBHP_SELECTEDNORMAL = 4,
++    EBHP_SELECTEDHOT = 5,
++    EBHP_SELECTEDPRESSED = 6
++};
++
++enum IEBARMENUSTATES {
++    EBM_NORMAL = 1,
++    EBM_HOT = 2,
++    EBM_PRESSED = 3
++};
++
++enum NORMALGROUPCOLLAPSESTATES {
++    EBNGC_NORMAL = 1,
++    EBNGC_HOT = 2,
++    EBNGC_PRESSED = 3
++};
++
++enum NORMALGROUPEXPANDSTATES {
++    EBNGE_NORMAL = 1,
++    EBNGE_HOT = 2,
++    EBNGE_PRESSED = 3
++};
++
++enum SPECIALGROUPCOLLAPSESTATES {
++    EBSGC_NORMAL = 1,
++    EBSGC_HOT = 2,
++    EBSGC_PRESSED = 3
++};
++
++enum SPECIALGROUPEXPANDSTATES {
++    EBSGE_NORMAL = 1,
++    EBSGE_HOT = 2,
++    EBSGE_PRESSED = 3
++};
++
++/* FLYOUTSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_FLYOUTSTYLE (const WCHAR []){'F','L','Y','O','U','T','S','T','Y','L','E',0}
++#define VSCLASS_FLYOUT (const WCHAR []){'F','L','Y','O','U','T',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_FLYOUTSTYLE L"FLYOUTSTYLE"
++#define VSCLASS_FLYOUT L"FLYOUT"
++#else
++static const WCHAR VSCLASS_FLYOUTSTYLE [] = {'F','L','Y','O','U','T','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_FLYOUT [] = {'F','L','Y','O','U','T',0};
++#endif
++
++enum FLYOUTPARTS {
++    FLYOUT_HEADER = 1,
++    FLYOUT_BODY = 2,
++    FLYOUT_LABEL = 3,
++    FLYOUT_LINK = 4,
++    FLYOUT_DIVIDER = 5,
++    FLYOUT_WINDOW = 6,
++    FLYOUT_LINKAREA = 7,
++    FLYOUT_LINKHEADER = 8
++};
++
++#define FLYOUTSTYLEPARTS FLYOUTPARTS;
++
++enum LABELSTATES {
++    FLS_NORMAL = 1,
++    FLS_SELECTED = 2,
++    FLS_EMPHASIZED = 3,
++    FLS_DISABLED = 4
++};
++
++enum LINKSTATES {
++    FLYOUTLINK_NORMAL = 1,
++    FLYOUTLINK_HOVER = 2
++};
++
++enum BODYSTATES {
++    FBS_NORMAL = 1,
++    FBS_EMPHASIZED = 2
++};
++
++enum LINKHEADERSTATES {
++    FLH_NORMAL = 1,
++    FLH_HOVER = 2
++};
++
++/* HEADERSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_HEADERSTYLE (const WCHAR []){'H','E','A','D','E','R','S','T','Y','L','E',0}
++#define VSCLASS_HEADER (const WCHAR []){'H','E','A','D','E','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_HEADERSTYLE L"HEADERSTYLE"
++#define VSCLASS_HEADER L"HEADER"
++#else
++static const WCHAR VSCLASS_HEADERSTYLE [] = {'H','E','A','D','E','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_HEADER [] = {'H','E','A','D','E','R',0};
++#endif
++
++enum HEADERPARTS {
++    HP_HEADERITEM = 1,
++    HP_HEADERITEMLEFT = 2,
++    HP_HEADERITEMRIGHT = 3,
++    HP_HEADERSORTARROW = 4,
++    HP_HEADERDROPDOWN = 5,
++    HP_HEADERDROPDOWNFILTER = 6,
++    HP_HEADEROVERFLOW = 7
++};
++
++#define HEADERSTYLEPARTS HEADERPARTS;
++
++enum HEADERSTYLESTATES {
++    HBG_DETAILS = 1,
++    HBG_ICON = 2
++};
++
++enum HEADERITEMSTATES {
++    HIS_NORMAL = 1,
++    HIS_HOT = 2,
++    HIS_PRESSED = 3,
++    HIS_SORTEDNORMAL = 4,
++    HIS_SORTEDHOT = 5,
++    HIS_SORTEDPRESSED = 6,
++    HIS_ICONNORMAL = 7,
++    HIS_ICONHOT = 8,
++    HIS_ICONPRESSED = 9,
++    HIS_ICONSORTEDNORMAL = 10,
++    HIS_ICONSORTEDHOT = 11,
++    HIS_ICONSORTEDPRESSED = 12
++};
++
++enum HEADERITEMLEFTSTATES {
++    HILS_NORMAL = 1,
++    HILS_HOT = 2,
++    HILS_PRESSED = 3
++};
++
++enum HEADERITEMRIGHTSTATES {
++    HIRS_NORMAL = 1,
++    HIRS_HOT = 2,
++    HIRS_PRESSED = 3
++};
++
++enum HEADERSORTARROWSTATES {
++    HSAS_SORTEDUP = 1,
++    HSAS_SORTEDDOWN = 2
++};
++
++enum HEADERDROPDOWNSTATES {
++    HDDS_NORMAL = 1,
++    HDDS_SOFTHOT = 2,
++    HDDS_HOT = 3
++};
++
++enum HEADERDROPDOWNFILTERSTATES {
++    HDDFS_NORMAL = 1,
++    HDDFS_SOFTHOT = 2,
++    HDDFS_HOT = 3
++};
++
++enum HEADEROVERFLOWSTATES {
++    HOFS_NORMAL = 1,
++    HOFS_HOT = 2
++};
++
++/* LISTBOXSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_LISTBOXSTYLE (const WCHAR []){'L','I','S','T','B','O','X','S','T','Y','L','E',0}
++#define VSCLASS_LISTBOX (const WCHAR []){'L','I','S','T','B','O','X',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_LISTBOXSTYLE L"LISTBOXSTYLE"
++#define VSCLASS_LISTBOX L"LISTBOX"
++#else
++static const WCHAR VSCLASS_LISTBOXSTYLE [] = {'L','I','S','T','B','O','X','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_LISTBOX[] = {'L','I','S','T','B','O','X',0};
++#endif
++
++enum LISTBOXPARTS {
++    LBCP_BORDER_HSCROLL = 1,
++    LBCP_BORDER_HVSCROLL = 2,
++    LBCP_BORDER_NOSCROLL = 3,
++    LBCP_BORDER_VSCROLL = 4,
++    LBCP_ITEM = 5
++};
++
++#define LISTBOXSTYLEPARTS LISTBOXPARTS;
++
++enum BORDER_HSCROLLSTATES {
++    LBPSH_NORMAL = 1,
++    LBPSH_FOCUSED = 2,
++    LBPSH_HOT = 3,
++    LBPSH_DISABLED = 4
++};
++
++enum BORDER_HVSCROLLSTATES {
++    LBPSHV_NORMAL = 1,
++    LBPSHV_FOCUSED = 2,
++    LBPSHV_HOT = 3,
++    LBPSHV_DISABLED = 4
++};
++
++enum BORDER_NOSCROLLSTATES {
++    LBPSN_NORMAL = 1,
++    LBPSN_FOCUSED = 2,
++    LBPSN_HOT = 3,
++    LBPSN_DISABLED = 4
++};
++
++enum BORDER_VSCROLLSTATES {
++    LBPSV_NORMAL = 1,
++    LBPSV_FOCUSED = 2,
++    LBPSV_HOT = 3,
++    LBPSV_DISABLED = 4
++};
++
++enum ITEMSTATES {
++    LBPSI_HOT = 1,
++    LBPSI_HOTSELECTED = 2,
++    LBPSI_SELECTED = 3,
++    LBPSI_SELECTEDNOTFOCUS = 4
++};
++
++/* LISTVIEWSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_LISTVIEWSTYLE (const WCHAR []){'L','I','S','T','V','I','E','W','S','T','Y','L','E',0}
++#define VSCLASS_LISTVIEW (const WCHAR []){'L','I','S','T','V','I','E','W',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_LISTVIEWSTYLE L"LISTVIEWSTYLE"
++#define VSCLASS_LISTVIEW L"LISTVIEW"
++#else
++static const WCHAR VSCLASS_LISTVIEWSTYLE [] = {'L','I','S','T','V','I','E','W','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_LISTVIEW [] = {'L','I','S','T','V','I','E','W',0};
++#endif
++
++enum LISTVIEWPARTS {
++    LVP_LISTITEM = 1,
++    LVP_LISTGROUP = 2,
++    LVP_LISTDETAIL = 3,
++    LVP_LISTSORTEDDETAIL = 4,
++    LVP_EMPTYTEXT = 5,
++    LVP_GROUPHEADER = 6,
++    LVP_GROUPHEADERLINE = 7,
++    LVP_EXPANDBUTTON = 8,
++    LVP_COLLAPSEBUTTON = 9,
++    LVP_COLUMNDETAIL = 10
++};
++
++#define LISTVIEWSTYLEPARTS LISTVIEWPARTS;
++
++enum LISTITEMSTATES {
++    LISS_NORMAL = 1,
++    LISS_HOT = 2,
++    LISS_SELECTED = 3,
++    LISS_DISABLED = 4,
++    LISS_SELECTEDNOTFOCUS = 5,
++    LISS_HOTSELECTED = 6
++};
++
++enum GROUPHEADERSTATES {
++    LVGH_OPEN = 1,
++    LVGH_OPENHOT = 2,
++    LVGH_OPENSELECTED = 3,
++    LVGH_OPENSELECTEDHOT = 4,
++    LVGH_OPENSELECTEDNOTFOCUSED = 5,
++    LVGH_OPENSELECTEDNOTFOCUSEDHOT = 6,
++    LVGH_OPENMIXEDSELECTION = 7,
++    LVGH_OPENMIXEDSELECTIONHOT = 8,
++    LVGH_CLOSE = 9,
++    LVGH_CLOSEHOT = 10,
++    LVGH_CLOSESELECTED = 11,
++    LVGH_CLOSESELECTEDHOT = 12,
++    LVGH_CLOSESELECTEDNOTFOCUSED = 13,
++    LVGH_CLOSESELECTEDNOTFOCUSEDHOT = 14,
++    LVGH_CLOSEMIXEDSELECTION = 15,
++    LVGH_CLOSEMIXEDSELECTIONHOT = 16
++};
++
++enum GROUPHEADERLINESTATES {
++    LVGHL_OPEN = 1,
++    LVGHL_OPENHOT = 2,
++    LVGHL_OPENSELECTED = 3,
++    LVGHL_OPENSELECTEDHOT = 4,
++    LVGHL_OPENSELECTEDNOTFOCUSED = 5,
++    LVGHL_OPENSELECTEDNOTFOCUSEDHOT = 6,
++    LVGHL_OPENMIXEDSELECTION = 7,
++    LVGHL_OPENMIXEDSELECTIONHOT = 8,
++    LVGHL_CLOSE = 9,
++    LVGHL_CLOSEHOT = 10,
++    LVGHL_CLOSESELECTED = 11,
++    LVGHL_CLOSESELECTEDHOT = 12,
++    LVGHL_CLOSESELECTEDNOTFOCUSED = 13,
++    LVGHL_CLOSESELECTEDNOTFOCUSEDHOT = 14,
++    LVGHL_CLOSEMIXEDSELECTION = 15,
++    LVGHL_CLOSEMIXEDSELECTIONHOT = 16
++};
++
++enum EXPANDBUTTONSTATES {
++    LVEB_NORMAL = 1,
++    LVEB_HOVER = 2,
++    LVEB_PUSHED = 3
++};
++
++enum COLLAPSEBUTTONSTATES {
++    LVCB_NORMAL = 1,
++    LVCB_HOVER = 2,
++    LVCB_PUSHED = 3
++};
++
++/* MENUSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_MENUSTYLE (const WCHAR []){'M','E','N','U','S','T','Y','L','E',0}
++#define VSCLASS_MENU (const WCHAR []){'M','E','N','U',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_MENUSTYLE L"MENUSTYLE"
++#define VSCLASS_MENU L"MENU"
++#else
++static const WCHAR VSCLASS_MENUSTYLE [] = {'M','E','N','U','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_MENU [] = {'M','E','N','U',0};
++#endif
++
++enum MENUPARTS {
++    MENU_MENUITEM_TMSCHEMA = 1,
++    MENU_MENUDROPDOWN_TMSCHEMA = 2,
++    MENU_MENUBARITEM_TMSCHEMA = 3,
++    MENU_MENUBARDROPDOWN_TMSCHEMA = 4,
++    MENU_CHEVRON_TMSCHEMA = 5,
++    MENU_SEPARATOR_TMSCHEMA = 6,
++    MENU_BARBACKGROUND = 7,
++    MENU_BARITEM = 8,
++    MENU_POPUPBACKGROUND = 9,
++    MENU_POPUPBORDERS = 10,
++    MENU_POPUPCHECK = 11,
++    MENU_POPUPCHECKBACKGROUND = 12,
++    MENU_POPUPGUTTER = 13,
++    MENU_POPUPITEM = 14,
++    MENU_POPUPSEPARATOR = 15,
++    MENU_POPUPSUBMENU = 16,
++    MENU_SYSTEMCLOSE = 17,
++    MENU_SYSTEMMAXIMIZE = 18,
++    MENU_SYSTEMMINIMIZE = 19,
++    MENU_SYSTEMRESTORE = 20
++};
++
++#define MENUSTYLEPARTS MENUPARTS;
++
++enum BARBACKGROUNDSTATES {
++    MB_ACTIVE = 1,
++    MB_INACTIVE = 2
++};
++
++enum BARITEMSTATES {
++    MBI_NORMAL = 1,
++    MBI_HOT = 2,
++    MBI_PUSHED = 3,
++    MBI_DISABLED = 4,
++    MBI_DISABLEDHOT = 5,
++    MBI_DISABLEDPUSHED = 6
++};
++
++enum POPUPCHECKSTATES {
++    MC_CHECKMARKNORMAL = 1,
++    MC_CHECKMARKDISABLED = 2,
++    MC_BULLETNORMAL = 3,
++    MC_BULLETDISABLED = 4
++};
++
++enum POPUPCHECKBACKGROUNDSTATES {
++    MCB_DISABLED = 1,
++    MCB_NORMAL = 2,
++    MCB_BITMAP = 3
++};
++
++enum POPUPITEMSTATES {
++    MPI_NORMAL = 1,
++    MPI_HOT = 2,
++    MPI_DISABLED = 3,
++    MPI_DISABLEDHOT = 4
++};
++
++enum POPUPSUBMENUSTATES {
++    MSM_NORMAL = 1,
++    MSM_DISABLED = 2
++};
++
++enum SYSTEMCLOSESTATES {
++    MSYSC_NORMAL = 1,
++    MSYSC_DISABLED = 2
++};
++
++enum SYSTEMMAXIMIZESTATES {
++    MSYSMX_NORMAL = 1,
++    MSYSMX_DISABLED = 2
++};
++
++enum SYSTEMMINIMIZESTATES {
++    MSYSMN_NORMAL = 1,
++    MSYSMN_DISABLED = 2
++};
++
++enum SYSTEMRESTORESTATES {
++    MSYSR_NORMAL = 1,
++    MSYSR_DISABLED = 2
++};
++
++/* NAVIGATION class */
++#if defined(__GNUC__)
++#define VSCLASS_NAVIGATION (const WCHAR []){'N','A','V','I','G','A','T','I','O','N',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_NAVIGATION L"NAVIGATION"
++#else
++static const WCHAR VSCLASS_NAVIGATION [] = {'N','A','V','I','G','A','T','I','O','N',0};
++#endif
++
++enum NAVIGATIONPARTS {
++    NAV_BACKBUTTON = 1,
++    NAV_FORWARDBUTTON = 2,
++    NAV_MENUBUTTON = 3
++};
++
++enum NAV_BACKBUTTONSTATES {
++    NAV_BB_NORMAL = 1,
++    NAV_BB_HOT = 2,
++    NAV_BB_PRESSED = 3,
++    NAV_BB_DISABLED = 4
++};
++
++enum NAV_FORWARDBUTTONSTATES {
++    NAV_FB_NORMAL = 1,
++    NAV_FB_HOT = 2,
++    NAV_FB_PRESSED = 3,
++    NAV_FB_DISABLED = 4
++};
++
++enum NAV_MENUBUTTONSTATES {
++    NAV_MB_NORMAL = 1,
++    NAV_MB_HOT = 2,
++    NAV_MB_PRESSED = 3,
++    NAV_MB_DISABLED = 4
++};
++
++/* PROGRESSSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_PROGRESSSTYLE (const WCHAR []){'P','R','O','G','R','E','S','S','S','T','Y','L','E',0}
++#define VSCLASS_PROGRESS (const WCHAR []){'P','R','O','G','R','E','S','S',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_PROGRESSSTYLE L"PROGRESSSTYLE"
++#define VSCLASS_PROGRESS L"PROGRESS"
++#else
++static const WCHAR VSCLASS_PROGRESSSTYLE [] = {'P','R','O','G','R','E','S','S','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_PROGRESS [] = {'P','R','O','G','R','E','S','S',0};
++#endif
++
++enum PROGRESSPARTS {
++    PP_BAR = 1,
++    PP_BARVERT = 2,
++    PP_CHUNK = 3,
++    PP_CHUNKVERT = 4,
++    PP_FILL = 5,
++    PP_FILLVERT = 6,
++    PP_PULSEOVERLAY = 7,
++    PP_MOVEOVERLAY = 8,
++    PP_PULSEOVERLAYVERT = 9,
++    PP_MOVEOVERLAYVERT = 10,
++    PP_TRANSPARENTBAR = 11,
++    PP_TRANSPARENTBARVERT = 12
++};
++
++#define PROGRESSSTYLEPARTS PROGRESSPARTS;
++
++enum TRANSPARENTBARSTATES {
++    PBBS_NORMAL = 1,
++    PBBS_PARTIAL = 2
++};
++
++enum TRANSPARENTBARVERTSTATES {
++    PBBVS_NORMAL = 1,
++    PBBVS_PARTIAL = 2
++};
++
++enum FILLSTATES {
++    PBFS_NORMAL = 1,
++    PBFS_ERROR = 2,
++    PBFS_PAUSED = 3,
++    PBFS_PARTIAL = 4
++};
++
++enum FILLVERTSTATES {
++    PBFVS_NORMAL = 1,
++    PBFVS_ERROR = 2,
++    PBFVS_PAUSED = 3,
++    PBFVS_PARTIAL = 4
++};
++
++/* REBARSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_REBARSTYLE (const WCHAR []){'R','E','B','A','R','S','T','Y','L','E',0}
++#define VSCLASS_REBAR (const WCHAR []){'R','E','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_REBARSTYLE L"REBARSTYLE"
++#define VSCLASS_REBAR L"REBAR"
++#else
++static const WCHAR VSCLASS_REBARSTYLE [] = {'R','E','B','A','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_REBAR [] = {'R','E','B','A','R',0};
++#endif
++
++enum REBARPARTS {
++    RP_GRIPPER = 1,
++    RP_GRIPPERVERT = 2,
++    RP_BAND = 3,
++    RP_CHEVRON = 4,
++    RP_CHEVRONVERT = 5,
++    RP_BACKGROUND = 6,
++    RP_SPLITTER = 7,
++    RP_SPLITTERVERT = 8
++};
++
++#define REBARSTYLEPARTS REBARPARTS;
++
++enum CHEVRONSTATES {
++    CHEVS_NORMAL = 1,
++    CHEVS_HOT = 2,
++    CHEVS_PRESSED = 3
++};
++
++enum CHEVRONVERTSTATES {
++    CHEVSV_NORMAL = 1,
++    CHEVSV_HOT = 2,
++    CHEVSV_PRESSED = 3
++};
++
++enum SPLITTERSTATES {
++    SPLITS_NORMAL = 1,
++    SPLITS_HOT = 2,
++    SPLITS_PRESSED = 3
++};
++
++enum SPLITTERVERTSTATES {
++    SPLITSV_NORMAL = 1,
++    SPLITSV_HOT = 2,
++    SPLITSV_PRESSED = 3
++};
++
++/* SCROLLBARSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_SCROLLBARSTYLE (const WCHAR []){'S','C','R','O','L','L','B','A','R','S','T','Y','L','E',0}
++#define VSCLASS_SCROLLBAR (const WCHAR []){'S','C','R','O','L','L','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_SCROLLBARSTYLE L"SCROLLBARSTYLE"
++#define VSCLASS_SCROLLBAR L"SCROLLBAR"
++#else
++static const WCHAR VSCLASS_SCROLLBARSTYLE [] = {'S','C','R','O','L','L','B','A','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_SCROLLBAR [] = {'S','C','R','O','L','L','B','A','R',0};
++#endif
++
++enum SCROLLBARPARTS {
++    SBP_ARROWBTN = 1,
++    SBP_THUMBBTNHORZ = 2,
++    SBP_THUMBBTNVERT = 3,
++    SBP_LOWERTRACKHORZ = 4,
++    SBP_UPPERTRACKHORZ = 5,
++    SBP_LOWERTRACKVERT = 6,
++    SBP_UPPERTRACKVERT = 7,
++    SBP_GRIPPERHORZ = 8,
++    SBP_GRIPPERVERT = 9,
++    SBP_SIZEBOX = 10
++};
++
++#define SCROLLBARSTYLEPARTS SCROLLBARPARTS;
++
++enum ARROWBTNSTATES {
++    ABS_UPNORMAL = 1,
++    ABS_UPHOT = 2,
++    ABS_UPPRESSED = 3,
++    ABS_UPDISABLED = 4,
++    ABS_DOWNNORMAL = 5,
++    ABS_DOWNHOT = 6,
++    ABS_DOWNPRESSED = 7,
++    ABS_DOWNDISABLED = 8,
++    ABS_LEFTNORMAL = 9,
++    ABS_LEFTHOT = 10,
++    ABS_LEFTPRESSED = 11,
++    ABS_LEFTDISABLED = 12,
++    ABS_RIGHTNORMAL = 13,
++    ABS_RIGHTHOT = 14,
++    ABS_RIGHTPRESSED = 15,
++    ABS_RIGHTDISABLED = 16,
++    ABS_UPHOVER = 17,
++    ABS_DOWNHOVER = 18,
++    ABS_LEFTHOVER = 19,
++    ABS_RIGHTHOVER = 20
++};
++
++enum SCROLLBARSTYLESTATES {
++    SCRBS_NORMAL = 1,
++    SCRBS_HOT = 2,
++    SCRBS_PRESSED = 3,
++    SCRBS_DISABLED = 4,
++    SCRBS_HOVER = 5
++};
++
++enum SIZEBOXSTATES {
++    SZB_RIGHTALIGN = 1,
++    SZB_LEFTALIGN = 2,
++    SZB_TOPRIGHTALIGN = 3,
++    SZB_TOPLEFTALIGN = 4,
++    SZB_HALFBOTTOMRIGHTALIGN = 5,
++    SZB_HALFBOTTOMLEFTALIGN = 6,
++    SZB_HALFTOPRIGHTALIGN = 7,
++    SZB_HALFTOPLEFTALIGN = 8
++};
++
++/* SPINSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_SPINSTYLE (const WCHAR []){'S','P','I','N','S','T','Y','L','E',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_SPINSTYLE L"SPINSTYLE"
++#else
++static const WCHAR VSCLASS_SPINSTYLE [] = {'S','P','I','N','S','T','Y','L','E',0};
++#endif
++#if defined(__GNUC__)
++#define VSCLASS_SPIN (const WCHAR []){'S','P','I','N',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_SPIN L"SPIN"
++#else
++static const WCHAR VSCLASS_SPIN [] = {'S','P','I','N',0};
++#endif
++
++enum SPINPARTS {
++    SPNP_UP = 1,
++    SPNP_DOWN = 2,
++    SPNP_UPHORZ = 3,
++    SPNP_DOWNHORZ = 4
++};
++
++#define SPINSTYLEPARTS SPINPARTS;
++
++enum UPSTATES {
++    UPS_NORMAL = 1,
++    UPS_HOT = 2,
++    UPS_PRESSED = 3,
++    UPS_DISABLED = 4
++};
++
++enum DOWNSTATES {
++    DNS_NORMAL = 1,
++    DNS_HOT = 2,
++    DNS_PRESSED = 3,
++    DNS_DISABLED = 4
++};
++
++enum UPHORZSTATES {
++    UPHZS_NORMAL = 1,
++    UPHZS_HOT = 2,
++    UPHZS_PRESSED = 3,
++    UPHZS_DISABLED = 4
++};
++
++enum DOWNHORZSTATES {
++    DNHZS_NORMAL = 1,
++    DNHZS_HOT = 2,
++    DNHZS_PRESSED = 3,
++    DNHZS_DISABLED = 4
++};
++
++/* STATUSSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_STATUSSTYLE (const WCHAR []){'S','T','A','T','U','S','S','T','Y','L','E',0}
++#define VSCLASS_STATUS (const WCHAR []){'S','T','A','T','U','S',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_STATUSSTYLE L"STATUSSTYLE"
++#define VSCLASS_STATUS L"STATUS"
++#else
++static const WCHAR VSCLASS_STATUSSTYLE [] = {'S','T','A','T','U','S','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_STATUS [] = {'S','T','A','T','U','S',0};
++#endif
++
++enum STATUSPARTS {
++    SP_PANE = 1,
++    SP_GRIPPERPANE = 2,
++    SP_GRIPPER = 3
++};
++
++#define STATUSSTYLEPARTS STATUSPARTS;
++
++/* TABSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TABSTYLE (const WCHAR []){'T','A','B','S','T','Y','L','E',0}
++#define VSCLASS_TAB (const WCHAR []){'T','A','B',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TABSTYLE L"TABSTYLE"
++#define VSCLASS_TAB L"TAB"
++#else
++static const WCHAR VSCLASS_TABSTYLE [] = {'T','A','B','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TAB [] = {'T','A','B',0};
++#endif
++
++enum TABPARTS {
++    TABP_TABITEM = 1,
++    TABP_TABITEMLEFTEDGE = 2,
++    TABP_TABITEMRIGHTEDGE = 3,
++    TABP_TABITEMBOTHEDGE = 4,
++    TABP_TOPTABITEM = 5,
++    TABP_TOPTABITEMLEFTEDGE = 6,
++    TABP_TOPTABITEMRIGHTEDGE = 7,
++    TABP_TOPTABITEMBOTHEDGE = 8,
++    TABP_PANE = 9,
++    TABP_BODY = 10,
++    TABP_AEROWIZARDBODY = 11
++};
++
++#define TABSTYLEPARTS TABPARTS;
++
++enum TABITEMSTATES {
++    TIS_NORMAL = 1,
++    TIS_HOT = 2,
++    TIS_SELECTED = 3,
++    TIS_DISABLED = 4,
++    TIS_FOCUSED = 5
++};
++
++enum TABITEMLEFTEDGESTATES {
++    TILES_NORMAL = 1,
++    TILES_HOT = 2,
++    TILES_SELECTED = 3,
++    TILES_DISABLED = 4,
++    TILES_FOCUSED = 5
++};
++
++enum TABITEMRIGHTEDGESTATES {
++    TIRES_NORMAL = 1,
++    TIRES_HOT = 2,
++    TIRES_SELECTED = 3,
++    TIRES_DISABLED = 4,
++    TIRES_FOCUSED = 5
++};
++
++enum TABITEMBOTHEDGESTATES {
++    TIBES_NORMAL = 1,
++    TIBES_HOT = 2,
++    TIBES_SELECTED = 3,
++    TIBES_DISABLED = 4,
++    TIBES_FOCUSED = 5
++};
++
++enum TOPTABITEMSTATES {
++    TTIS_NORMAL = 1,
++    TTIS_HOT = 2,
++    TTIS_SELECTED = 3,
++    TTIS_DISABLED = 4,
++    TTIS_FOCUSED = 5
++};
++
++enum TOPTABITEMLEFTEDGESTATES {
++    TTILES_NORMAL = 1,
++    TTILES_HOT = 2,
++    TTILES_SELECTED = 3,
++    TTILES_DISABLED = 4,
++    TTILES_FOCUSED = 5
++};
++
++enum TOPTABITEMRIGHTEDGESTATES {
++    TTIRES_NORMAL = 1,
++    TTIRES_HOT = 2,
++    TTIRES_SELECTED = 3,
++    TTIRES_DISABLED = 4,
++    TTIRES_FOCUSED = 5
++};
++
++enum TOPTABITEMBOTHEDGESTATES {
++    TTIBES_NORMAL = 1,
++    TTIBES_HOT = 2,
++    TTIBES_SELECTED = 3,
++    TTIBES_DISABLED = 4,
++    TTIBES_FOCUSED = 5
++};
++
++/* TASKDIALOGSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TASKDIALOGSTYLE (const WCHAR []){'T','A','S','K','D','I','A','L','O','G','S','T','Y','L','E',0}
++#define VSCLASS_TASKDIALOG (const WCHAR []){'T','A','S','K','D','I','A','L','O','G',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TASKDIALOGSTYLE L"TASKDIALOGSTYLE"
++#define VSCLASS_TASKDIALOG L"TASKDIALOG"
++#else
++static const WCHAR VSCLASS_TASKDIALOGSTYLE[] = {'T','A','S','K','D','I','A','L','O','G','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TASKDIALOG [] = {'T','A','S','K','D','I','A','L','O','G',0};
++#endif
++
++enum TASKDIALOGPARTS {
++    TDLG_PRIMARYPANEL = 1,
++    TDLG_MAININSTRUCTIONPANE = 2,
++    TDLG_MAINICON = 3,
++    TDLG_CONTENTPANE = 4,
++    TDLG_CONTENTICON = 5,
++    TDLG_EXPANDEDCONTENT = 6,
++    TDLG_COMMANDLINKPANE = 7,
++    TDLG_SECONDARYPANEL = 8,
++    TDLG_CONTROLPANE = 9,
++    TDLG_BUTTONSECTION = 10,
++    TDLG_BUTTONWRAPPER = 11,
++    TDLG_EXPANDOTEXT = 12,
++    TDLG_EXPANDOBUTTON = 13,
++    TDLG_VERIFICATIONTEXT = 14,
++    TDLG_FOOTNOTEPANE = 15,
++    TDLG_FOOTNOTEAREA = 16,
++    TDLG_FOOTNOTESEPARATOR = 17,
++    TDLG_EXPANDEDFOOTERAREA = 18,
++    TDLG_PROGRESSBAR = 19,
++    TDLG_IMAGEALIGNMENT = 20,
++    TDLG_RADIOBUTTONPANE = 21
++};
++
++#define TASKDIALOGSTYLEPARTS TASKDIALOGPARTS;
++
++enum CONTENTPANESTATES {
++    TDLGCPS_STANDALONE = 1
++};
++
++enum EXPANDOBUTTONSTATES {
++    TDLGEBS_NORMAL = 1,
++    TDLGEBS_HOVER = 2,
++    TDLGEBS_PRESSED = 3,
++    TDLGEBS_EXPANDEDNORMAL = 4,
++    TDLGEBS_EXPANDEDHOVER = 5,
++    TDLGEBS_EXPANDEDPRESSED = 6
++};
++
++/* TEXTSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TEXTSTYLE (const WCHAR []){'T','E','X','T','S','T','Y','L','E',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TEXTSTYLE L"TEXTSTYLE"
++#else
++static const WCHAR VSCLASS_TEXTSTYLE [] = {'T','E','X','T','S','T','Y','L','E',0};
++#endif
++
++enum TEXTSTYLEPARTS {
++    TEXT_MAININSTRUCTION = 1,
++    TEXT_INSTRUCTION = 2,
++    TEXT_BODYTITLE = 3,
++    TEXT_BODYTEXT = 4,
++    TEXT_SECONDARYTEXT = 5,
++    TEXT_HYPERLINKTEXT = 6,
++    TEXT_EXPANDED = 7,
++    TEXT_LABEL = 8,
++    TEXT_CONTROLLABEL = 9
++};
++
++enum HYPERLINKTEXTSTATES {
++    TS_HYPERLINK_NORMAL = 1,
++    TS_HYPERLINK_HOT = 2,
++    TS_HYPERLINK_PRESSED = 3,
++    TS_HYPERLINK_DISABLED = 4
++};
++
++enum CONTROLLABELSTATES {
++    TS_CONTROLLABEL_NORMAL = 1,
++    TS_CONTROLLABEL_DISABLED = 2
++};
++
++/* TOOLBARSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TOOLBARSTYLE (const WCHAR []){'T','O','O','L','B','A','R','S','T','Y','L','E',0}
++#define VSCLASS_TOOLBAR (const WCHAR []){'T','O','O','L','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TOOLBARSTYLE L"TOOLBARSTYLE"
++#define VSCLASS_TOOLBAR L"TOOLBAR"
++#else
++static const WCHAR VSCLASS_TOOLBARSTYLE [] = {'T','O','O','L','B','A','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TOOLBAR[] = {'T','O','O','L','B','A','R',0};
++#endif
++
++enum TOOLBARPARTS {
++    TP_BUTTON = 1,
++    TP_DROPDOWNBUTTON = 2,
++    TP_SPLITBUTTON = 3,
++    TP_SPLITBUTTONDROPDOWN = 4,
++    TP_SEPARATOR = 5,
++    TP_SEPARATORVERT = 6,
++    TP_DROPDOWNBUTTONGLYPH = 7
++};
++
++#define TOOLBARSTYLEPARTS TOOLBARPARTS;
++
++enum TOOLBARSTYLESTATES {
++    TS_NORMAL = 1,
++    TS_HOT = 2,
++    TS_PRESSED = 3,
++    TS_DISABLED = 4,
++    TS_CHECKED = 5,
++    TS_HOTCHECKED = 6,
++    TS_NEARHOT = 7,
++    TS_OTHERSIDEHOT = 8
++};
++
++/* TOOLTIPSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TOOLTIPSTYLE (const WCHAR []){'T','O','O','L','T','I','P','S','T','Y','L','E',0}
++#define VSCLASS_TOOLTIP (const WCHAR []){'T','O','O','L','T','I','P',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TOOLTIPSTYLE L"TOOLTIPSTYLE"
++#define VSCLASS_TOOLTIP L"TOOLTIP"
++#else
++static const WCHAR VSCLASS_TOOLTIPSTYLE [] = {'T','O','O','L','T','I','P','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TOOLTIP[] = {'T','O','O','L','T','I','P',0};
++#endif
++
++enum TOOLTIPPARTS {
++    TTP_STANDARD = 1,
++    TTP_STANDARDTITLE = 2,
++    TTP_BALLOON = 3,
++    TTP_BALLOONTITLE = 4,
++    TTP_CLOSE = 5,
++    TTP_BALLOONSTEM = 6,
++    TTP_WRENCH = 7
++};
++
++#define TOOLTIPSTYLEPARTS TOOLTIPPARTS;
++
++enum CLOSESTATES {
++    TTCS_NORMAL = 1,
++    TTCS_HOT = 2,
++    TTCS_PRESSED = 3
++};
++
++enum STANDARDSTATES {
++    TTSS_NORMAL = 1,
++    TTSS_LINK = 2
++};
++
++enum BALLOONSTATES {
++    TTBS_NORMAL = 1,
++    TTBS_LINK = 2
++};
++
++enum BALLOONSTEMSTATES {
++    TTBSS_POINTINGUPLEFTWALL = 1,
++    TTBSS_POINTINGUPCENTERED = 2,
++    TTBSS_POINTINGUPRIGHTWALL = 3,
++    TTBSS_POINTINGDOWNRIGHTWALL = 4,
++    TTBSS_POINTINGDOWNCENTERED = 5,
++    TTBSS_POINTINGDOWNLEFTWALL = 6
++};
++
++enum WRENCHSTATES {
++    TTWS_NORMAL = 1,
++    TTWS_HOT = 2,
++    TTWS_PRESSED = 3
++};
++
++/* TRACKBARSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TRACKBARSTYLE (const WCHAR []){'T','R','A','C','K','B','A','R','S','T','Y','L','E',0}
++#define VSCLASS_TRACKBAR (const WCHAR []){'T','R','A','C','K','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TRACKBARSTYLE L"TRACKBARSTYLE"
++#define VSCLASS_TRACKBAR L"TRACKBAR"
++#else
++static const WCHAR VSCLASS_TRACKBARSTYLE [] = {'T','R','A','C','K','B','A','R','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TRACKBAR [] = {'T','R','A','C','K','B','A','R',0};
++#endif
++
++enum TRACKBARPARTS {
++    TKP_TRACK = 1,
++    TKP_TRACKVERT = 2,
++    TKP_THUMB = 3,
++    TKP_THUMBBOTTOM = 4,
++    TKP_THUMBTOP = 5,
++    TKP_THUMBVERT = 6,
++    TKP_THUMBLEFT = 7,
++    TKP_THUMBRIGHT = 8,
++    TKP_TICS = 9,
++    TKP_TICSVERT = 10
++};
++
++#define TRACKBARSTYLEPARTS TRACKBARPARTS;
++
++enum TRACKBARSTYLESTATES {
++    TKS_NORMAL = 1
++};
++
++enum TRACKSTATES {
++    TRS_NORMAL = 1
++};
++
++enum TRACKVERTSTATES {
++    TRVS_NORMAL = 1
++};
++
++enum THUMBSTATES {
++    TUS_NORMAL = 1,
++    TUS_HOT = 2,
++    TUS_PRESSED = 3,
++    TUS_FOCUSED = 4,
++    TUS_DISABLED = 5
++};
++
++enum THUMBBOTTOMSTATES {
++    TUBS_NORMAL = 1,
++    TUBS_HOT = 2,
++    TUBS_PRESSED = 3,
++    TUBS_FOCUSED = 4,
++    TUBS_DISABLED = 5
++};
++
++enum THUMBTOPSTATES {
++    TUTS_NORMAL = 1,
++    TUTS_HOT = 2,
++    TUTS_PRESSED = 3,
++    TUTS_FOCUSED = 4,
++    TUTS_DISABLED = 5
++};
++
++enum THUMBVERTSTATES {
++    TUVS_NORMAL = 1,
++    TUVS_HOT = 2,
++    TUVS_PRESSED = 3,
++    TUVS_FOCUSED = 4,
++    TUVS_DISABLED = 5
++};
++
++enum THUMBLEFTSTATES {
++    TUVLS_NORMAL = 1,
++    TUVLS_HOT = 2,
++    TUVLS_PRESSED = 3,
++    TUVLS_FOCUSED = 4,
++    TUVLS_DISABLED = 5
++};
++
++enum THUMBRIGHTSTATES {
++    TUVRS_NORMAL = 1,
++    TUVRS_HOT = 2,
++    TUVRS_PRESSED = 3,
++    TUVRS_FOCUSED = 4,
++    TUVRS_DISABLED = 5
++};
++
++enum TICSSTATES {
++    TSS_NORMAL = 1
++};
++
++enum TICSVERTSTATES {
++    TSVS_NORMAL = 1
++};
++
++/* TREEVIEWSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_TREEVIEWSTYLE (const WCHAR []){'T','R','E','E','V','I','E','W','S','T','Y','L','E',0}
++#define VSCLASS_TREEVIEW (const WCHAR []){'T','R','E','E','V','I','E','W',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TREEVIEWSTYLE L"TREEVIEWSTYLE"
++#define VSCLASS_TREEVIEW L"TREEVIEW"
++#else
++static const WCHAR VSCLASS_TREEVIEWSTYLE [] = {'T','R','E','E','V','I','E','W','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_TREEVIEW [] = {'T','R','E','E','V','I','E','W',0};
++#endif
++
++enum TREEVIEWPARTS {
++    TVP_TREEITEM = 1,
++    TVP_GLYPH = 2,
++    TVP_BRANCH = 3,
++    TVP_HOTGLYPH = 4
++};
++
++#define TREEVIEWSTYLEPARTS TREEVIEWPARTS;
++
++enum TREEITEMSTATES {
++    TREIS_NORMAL = 1,
++    TREIS_HOT = 2,
++    TREIS_SELECTED = 3,
++    TREIS_DISABLED = 4,
++    TREIS_SELECTEDNOTFOCUS = 5,
++    TREIS_HOTSELECTED = 6
++};
++
++enum GLYPHSTATES {
++    GLPS_CLOSED = 1,
++    GLPS_OPENED = 2
++};
++
++enum HOTGLYPHSTATES {
++    HGLPS_CLOSED = 1,
++    HGLPS_OPENED = 2
++};
++
++/* WINDOWSTYLE class */
++#if defined(__GNUC__)
++#define VSCLASS_WINDOWSTYLE (const WCHAR []){'W','I','N','D','O','W','S','T','Y','L','E',0}
++#define VSCLASS_WINDOW (const WCHAR []){'W','I','N','D','O','W',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_WINDOWSTYLE L"WINDOWSTYLE"
++#define VSCLASS_WINDOW L"WINDOW"
++#else
++static const WCHAR VSCLASS_WINDOWSTYLE [] = {'W','I','N','D','O','W','S','T','Y','L','E',0};
++static const WCHAR VSCLASS_WINDOW [] = {'W','I','N','D','O','W',0};
++#endif
++
++enum WINDOWPARTS {
++    WP_CAPTION = 1,
++    WP_SMALLCAPTION = 2,
++    WP_MINCAPTION = 3,
++    WP_SMALLMINCAPTION = 4,
++    WP_MAXCAPTION = 5,
++    WP_SMALLMAXCAPTION = 6,
++    WP_FRAMELEFT = 7,
++    WP_FRAMERIGHT = 8,
++    WP_FRAMEBOTTOM = 9,
++    WP_SMALLFRAMELEFT = 10,
++    WP_SMALLFRAMERIGHT = 11,
++    WP_SMALLFRAMEBOTTOM = 12,
++    WP_SYSBUTTON = 13,
++    WP_MDISYSBUTTON = 14,
++    WP_MINBUTTON = 15,
++    WP_MDIMINBUTTON = 16,
++    WP_MAXBUTTON = 17,
++    WP_CLOSEBUTTON = 18,
++    WP_SMALLCLOSEBUTTON = 19,
++    WP_MDICLOSEBUTTON = 20,
++    WP_RESTOREBUTTON = 21,
++    WP_MDIRESTOREBUTTON = 22,
++    WP_HELPBUTTON = 23,
++    WP_MDIHELPBUTTON = 24,
++    WP_HORZSCROLL = 25,
++    WP_HORZTHUMB = 26,
++    WP_VERTSCROLL = 27,
++    WP_VERTTHUMB = 28,
++    WP_DIALOG = 29,
++    WP_CAPTIONSIZINGTEMPLATE = 30,
++    WP_SMALLCAPTIONSIZINGTEMPLATE = 31,
++    WP_FRAMELEFTSIZINGTEMPLATE = 32,
++    WP_SMALLFRAMELEFTSIZINGTEMPLATE = 33,
++    WP_FRAMERIGHTSIZINGTEMPLATE = 34,
++    WP_SMALLFRAMERIGHTSIZINGTEMPLATE = 35,
++    WP_FRAMEBOTTOMSIZINGTEMPLATE = 36,
++    WP_SMALLFRAMEBOTTOMSIZINGTEMPLATE = 37,
++    WP_FRAME = 38
++};
++
++#define WINDOWSTYLEPARTS WINDOWPARTS;
++
++enum FRAMESTATES {
++    FS_ACTIVE = 1,
++    FS_INACTIVE = 2
++};
++
++enum CAPTIONSTATES {
++    CS_ACTIVE = 1,
++    CS_INACTIVE = 2,
++    CS_DISABLED = 3
++};
++
++enum MAXCAPTIONSTATES {
++    MXCS_ACTIVE = 1,
++    MXCS_INACTIVE = 2,
++    MXCS_DISABLED = 3
++};
++
++enum MINCAPTIONSTATES {
++    MNCS_ACTIVE = 1,
++    MNCS_INACTIVE = 2,
++    MNCS_DISABLED = 3
++};
++
++enum HORZSCROLLSTATES {
++    HSS_NORMAL = 1,
++    HSS_HOT = 2,
++    HSS_PUSHED = 3,
++    HSS_DISABLED = 4
++};
++
++enum HORZTHUMBSTATES {
++    HTS_NORMAL = 1,
++    HTS_HOT = 2,
++    HTS_PUSHED = 3,
++    HTS_DISABLED = 4
++};
++
++enum VERTSCROLLSTATES {
++    VSS_NORMAL = 1,
++    VSS_HOT = 2,
++    VSS_PUSHED = 3,
++    VSS_DISABLED = 4
++};
++
++enum VERTTHUMBSTATES {
++    VTS_NORMAL = 1,
++    VTS_HOT = 2,
++    VTS_PUSHED = 3,
++    VTS_DISABLED = 4
++};
++
++enum SYSBUTTONSTATES {
++    SBS_NORMAL = 1,
++    SBS_HOT = 2,
++    SBS_PUSHED = 3,
++    SBS_DISABLED = 4
++};
++
++enum MINBUTTONSTATES {
++    MINBS_NORMAL = 1,
++    MINBS_HOT = 2,
++    MINBS_PUSHED = 3,
++    MINBS_DISABLED = 4
++};
++
++enum MAXBUTTONSTATES {
++    MAXBS_NORMAL = 1,
++    MAXBS_HOT = 2,
++    MAXBS_PUSHED = 3,
++    MAXBS_DISABLED = 4
++};
++
++enum RESTOREBUTTONSTATES {
++    RBS_NORMAL = 1,
++    RBS_HOT = 2,
++    RBS_PUSHED = 3,
++    RBS_DISABLED = 4
++};
++
++enum HELPBUTTONSTATES {
++    HBS_NORMAL = 1,
++    HBS_HOT = 2,
++    HBS_PUSHED = 3,
++    HBS_DISABLED = 4
++};
++
++enum CLOSEBUTTONSTATES {
++    CBS_NORMAL = 1,
++    CBS_HOT = 2,
++    CBS_PUSHED = 3,
++    CBS_DISABLED = 4
++};
++
++#endif /* __VSSTYLE_H__ */
+diff --git a/legacy-compat/include/vssym32.h b/legacy-compat/include/vssym32.h
+new file mode 100644
+index 0000000..f4d05b5
+--- /dev/null
++++ b/legacy-compat/include/vssym32.h
+@@ -0,0 +1,706 @@
++/*
++ This Software is provided under the Zope Public License (ZPL) Version 2.1.
++
++ Copyright (C) 2011 Piotr Caban for CodeWeavers
++
++ See the AUTHORS file for the list of contributors to the mingw-w64 project.
++
++ This license has been certified as open source. It has also been designated
++ as GPL compatible by the Free Software Foundation (FSF).
++
++ Redistribution and use in source and binary forms, with or without
++ modification, are permitted provided that the following conditions are met:
++
++   1. Redistributions in source code must retain the accompanying copyright
++      notice, this list of conditions, and the following disclaimer.
++   2. Redistributions in binary form must reproduce the accompanying
++      copyright notice, this list of conditions, and the following disclaimer
++      in the documentation and/or other materials provided with the
++      distribution.
++   3. Names of the copyright holders must not be used to endorse or promote
++      products derived from this software without prior written permission
++      from the copyright holders.
++   4. The right to distribute this software or to use it for any purpose does
++      not give you the right to use Servicemarks (sm) or Trademarks (tm) of
++      the copyright holders.  Use of them is covered by separate agreement
++      with the copyright holders.
++   5. If any files are modified, you must cause the modified files to carry
++      prominent notices stating that you changed the files and the date of
++      any change.
++
++ Disclaimer
++
++ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY EXPRESSED
++ OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
++ OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
++ EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY DIRECT, INDIRECT,
++ INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, 
++ OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
++ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
++ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
++ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++*/
++
++#ifndef __VSSYM32_H__
++#define __VSSYM32_H__
++
++#include "vsstyle.h"
++
++
++enum BGTYPE {
++    BT_IMAGEFILE = 0,
++    BT_BORDERFILL = 1,
++    BT_NONE = 2
++};
++
++enum IMAGELAYOUT {
++    IL_VERTICAL = 0,
++    IL_HORIZONTAL = 1
++};
++
++enum BORDERTYPE {
++    BT_RECT = 0,
++    BT_ROUNDRECT = 1,
++    BT_ELLIPSE = 2
++};
++
++enum FILLTYPE {
++    FT_SOLID = 0,
++    FT_VERTGRADIENT = 1,
++    FT_HORZGRADIENT = 2,
++    FT_RADIALGRADIENT = 3,
++    FT_TILEIMAGE = 4
++};
++
++enum SIZINGTYPE {
++    ST_TRUESIZE = 0,
++    ST_STRETCH = 1,
++    ST_TILE = 2
++};
++
++enum HALIGN {
++    HA_LEFT = 0,
++    HA_CENTER = 1,
++    HA_RIGHT = 2
++};
++
++enum CONTENTALIGNMENT {
++    CA_LEFT = 0,
++    CA_CENTER = 1,
++    CA_RIGHT = 2
++};
++
++enum VALIGN {
++    VA_TOP = 0,
++    VA_CENTER = 1,
++    VA_BOTTOM = 2
++};
++
++enum OFFSETTYPE {
++    OT_TOPLEFT = 0,
++    OT_TOPRIGHT = 1,
++    OT_TOPMIDDLE = 2,
++    OT_BOTTOMLEFT = 3,
++    OT_BOTTOMRIGHT = 4,
++    OT_BOTTOMMIDDLE = 5,
++    OT_MIDDLELEFT = 6,
++    OT_MIDDLERIGHT = 7,
++    OT_LEFTOFCAPTION = 8,
++    OT_RIGHTOFCAPTION = 9,
++    OT_LEFTOFLASTBUTTON = 10,
++    OT_RIGHTOFLASTBUTTON = 11,
++    OT_ABOVELASTBUTTON = 12,
++    OT_BELOWLASTBUTTON = 13
++};
++
++enum ICONEFFECT {
++    ICE_NONE = 0,
++    ICE_GLOW = 1,
++    ICE_SHADOW = 2,
++    ICE_PULSE = 3,
++    ICE_ALPHA = 4
++};
++
++enum TEXTSHADOWTYPE {
++    TST_NONE = 0,
++    TST_SINGLE = 1,
++    TST_CONTINUOUS = 2
++};
++
++enum GLYPHTYPE {
++    GT_NONE = 0,
++    GT_IMAGEGLYPH = 1,
++    GT_FONTGLYPH = 2
++};
++
++enum IMAGESELECTTYPE {
++    IST_NONE = 0,
++    IST_SIZE = 1,
++    IST_DPI = 2
++};
++
++enum TRUESIZESCALINGTYPE {
++    TSST_NONE = 0,
++    TSST_SIZE = 1,
++    TSST_DPI = 2
++};
++
++enum GLYPHFONTSIZINGTYPE {
++    GFST_NONE = 0,
++    GFST_SIZE = 1,
++    GFST_DPI = 2
++};
++
++#define TMT_RESERVEDLOW 0
++#define TMT_RESERVEDHIGH 7999
++
++#define TMT_DIBDATA 2
++#define TMT_GLYPHDIBDATA 8
++#define TMT_ENUM 200
++#define TMT_STRING 201
++#define TMT_INT 202
++#define TMT_BOOL 203
++#define TMT_COLOR 204
++#define TMT_MARGINS 205
++#define TMT_FILENAME 206
++#define TMT_SIZE 207
++#define TMT_POSITION 208
++#define TMT_RECT 209
++#define TMT_FONT 210
++#define TMT_INTLIST 211
++#define TMT_HBITMAP 212
++#define TMT_DISKSTREAM 213
++#define TMT_STREAM 214
++#define TMT_BITMAPREF 215
++#define TMT_COLORSCHEMES 401
++#define TMT_SIZES 402
++#define TMT_CHARSET 403
++#define TMT_NAME 600
++#define TMT_DISPLAYNAME 601
++#define TMT_TOOLTIP 602
++#define TMT_COMPANY 603
++#define TMT_AUTHOR 604
++#define TMT_COPYRIGHT 605
++#define TMT_URL 606
++#define TMT_VERSION 607
++#define TMT_DESCRIPTION 608
++#define TMT_FIRST_RCSTRING_NAME TMT_DISPLAYNAME
++#define TMT_LAST_RCSTRING_NAME TMT_DESCRIPTION
++#define TMT_CAPTIONFONT 801
++#define TMT_SMALLCAPTIONFONT 802
++#define TMT_MENUFONT 803
++#define TMT_STATUSFONT 804
++#define TMT_MSGBOXFONT 805
++#define TMT_ICONTITLEFONT 806
++#define TMT_HEADING1FONT 807
++#define TMT_HEADING2FONT 808
++#define TMT_BODYFONT 809
++#define TMT_FIRSTFONT TMT_CAPTIONFONT
++#define TMT_LASTFONT TMT_BODYFONT
++#define TMT_FLATMENUS 1001
++#define TMT_FIRSTBOOL TMT_FLATMENUS
++#define TMT_LASTBOOL TMT_FLATMENUS
++#define TMT_SIZINGBORDERWIDTH 1201
++#define TMT_SCROLLBARWIDTH 1202
++#define TMT_SCROLLBARHEIGHT 1203
++#define TMT_CAPTIONBARWIDTH 1204
++#define TMT_CAPTIONBARHEIGHT 1205
++#define TMT_SMCAPTIONBARWIDTH 1206
++#define TMT_SMCAPTIONBARHEIGHT 1207
++#define TMT_MENUBARWIDTH 1208
++#define TMT_MENUBARHEIGHT 1209
++#define TMT_PADDEDBORDERWIDTH 1210
++#define TMT_FIRSTSIZE TMT_SIZINGBORDERWIDTH
++#define TMT_LASTSIZE TMT_PADDEDBORDERWIDTH
++#define TMT_MINCOLORDEPTH 1301
++#define TMT_FIRSTINT TMT_MINCOLORDEPTH
++#define TMT_LASTINT TMT_MINCOLORDEPTH
++#define TMT_CSSNAME 1401
++#define TMT_XMLNAME 1402
++#define TMT_LASTUPDATED 1403
++#define TMT_ALIAS 1404
++#define TMT_FIRSTSTRING TMT_CSSNAME
++#define TMT_LASTSTRING TMT_ALIAS
++#define TMT_SCROLLBAR 1601
++#define TMT_BACKGROUND 1602
++#define TMT_ACTIVECAPTION 1603
++#define TMT_INACTIVECAPTION 1604
++#define TMT_MENU 1605
++#define TMT_WINDOW 1606
++#define TMT_WINDOWFRAME 1607
++#define TMT_MENUTEXT 1608
++#define TMT_WINDOWTEXT 1609
++#define TMT_CAPTIONTEXT 1610
++#define TMT_ACTIVEBORDER 1611
++#define TMT_INACTIVEBORDER 1612
++#define TMT_APPWORKSPACE 1613
++#define TMT_HIGHLIGHT 1614
++#define TMT_HIGHLIGHTTEXT 1615
++#define TMT_BTNFACE 1616
++#define TMT_BTNSHADOW 1617
++#define TMT_GRAYTEXT 1618
++#define TMT_BTNTEXT 1619
++#define TMT_INACTIVECAPTIONTEXT 1620
++#define TMT_BTNHIGHLIGHT 1621
++#define TMT_DKSHADOW3D 1622
++#define TMT_LIGHT3D 1623
++#define TMT_INFOTEXT 1624
++#define TMT_INFOBK 1625
++#define TMT_BUTTONALTERNATEFACE 1626
++#define TMT_HOTTRACKING 1627
++#define TMT_GRADIENTACTIVECAPTION 1628
++#define TMT_GRADIENTINACTIVECAPTION 1629
++#define TMT_MENUHILIGHT 1630
++#define TMT_MENUBAR 1631
++#define TMT_FIRSTCOLOR TMT_SCROLLBAR
++#define TMT_LASTCOLOR TMT_MENUBAR
++#define TMT_FROMHUE1 1801
++#define TMT_FROMHUE2 1802
++#define TMT_FROMHUE3 1803
++#define TMT_FROMHUE4 1804
++#define TMT_FROMHUE5 1805
++#define TMT_TOHUE1 1806
++#define TMT_TOHUE2 1807
++#define TMT_TOHUE3 1808
++#define TMT_TOHUE4 1809
++#define TMT_TOHUE5 1810
++#define TMT_FROMCOLOR1 2001
++#define TMT_FROMCOLOR2 2002
++#define TMT_FROMCOLOR3 2003
++#define TMT_FROMCOLOR4 2004
++#define TMT_FROMCOLOR5 2005
++#define TMT_TOCOLOR1 2006
++#define TMT_TOCOLOR2 2007
++#define TMT_TOCOLOR3 2008
++#define TMT_TOCOLOR4 2009
++#define TMT_TOCOLOR5 2010
++#define TMT_TRANSPARENT 2201
++#define TMT_AUTOSIZE 2202
++#define TMT_BORDERONLY 2203
++#define TMT_COMPOSITED 2204
++#define TMT_BGFILL 2205
++#define TMT_GLYPHTRANSPARENT 2206
++#define TMT_GLYPHONLY 2207
++#define TMT_ALWAYSSHOWSIZINGBAR 2208
++#define TMT_MIRRORIMAGE 2209
++#define TMT_UNIFORMSIZING 2210
++#define TMT_INTEGRALSIZING 2211
++#define TMT_SOURCEGROW 2212
++#define TMT_SOURCESHRINK 2213
++#define TMT_DRAWBORDERS 2214
++#define TMT_NOETCHEDEFFECT 2215
++#define TMT_TEXTAPPLYOVERLAY 2216
++#define TMT_TEXTGLOW 2217
++#define TMT_TEXTITALIC 2218
++#define TMT_COMPOSITEDOPAQUE 2219
++#define TMT_LOCALIZEDMIRRORIMAGE 2220
++#define TMT_IMAGECOUNT 2401
++#define TMT_ALPHALEVEL 2402
++#define TMT_BORDERSIZE 2403
++#define TMT_ROUNDCORNERWIDTH 2404
++#define TMT_ROUNDCORNERHEIGHT 2405
++#define TMT_GRADIENTRATIO1 2406
++#define TMT_GRADIENTRATIO2 2407
++#define TMT_GRADIENTRATIO3 2408
++#define TMT_GRADIENTRATIO4 2409
++#define TMT_GRADIENTRATIO5 2410
++#define TMT_PROGRESSCHUNKSIZE 2411
++#define TMT_PROGRESSSPACESIZE 2412
++#define TMT_SATURATION 2413
++#define TMT_TEXTBORDERSIZE 2414
++#define TMT_ALPHATHRESHOLD 2415
++#define TMT_WIDTH 2416
++#define TMT_HEIGHT 2417
++#define TMT_GLYPHINDEX 2418
++#define TMT_TRUESIZESTRETCHMARK 2419
++#define TMT_MINDPI1 2420
++#define TMT_MINDPI2 2421
++#define TMT_MINDPI3 2422
++#define TMT_MINDPI4 2423
++#define TMT_MINDPI5 2424
++#define TMT_TEXTGLOWSIZE 2425
++#define TMT_FRAMESPERSECOND 2426
++#define TMT_PIXELSPERFRAME 2427
++#define TMT_ANIMATIONDELAY 2428
++#define TMT_GLOWINTENSITY 2429
++#define TMT_OPACITY 2430
++#define TMT_COLORIZATIONCOLOR 2431
++#define TMT_COLORIZATIONOPACITY 2432
++#define TMT_GLYPHFONT 2601
++#define TMT_IMAGEFILE 3001
++#define TMT_IMAGEFILE1 3002
++#define TMT_IMAGEFILE2 3003
++#define TMT_IMAGEFILE3 3004
++#define TMT_IMAGEFILE4 3005
++#define TMT_IMAGEFILE5 3006
++#define TMT_GLYPHIMAGEFILE 3008
++#define TMT_TEXT 3201
++#define TMT_CLASSICVALUE 3202
++#define TMT_OFFSET 3401
++#define TMT_TEXTSHADOWOFFSET 3402
++#define TMT_MINSIZE 3403
++#define TMT_MINSIZE1 3404
++#define TMT_MINSIZE2 3405
++#define TMT_MINSIZE3 3406
++#define TMT_MINSIZE4 3407
++#define TMT_MINSIZE5 3408
++#define TMT_NORMALSIZE 3409
++#define TMT_SIZINGMARGINS 3601
++#define TMT_CONTENTMARGINS 3602
++#define TMT_CAPTIONMARGINS 3603
++#define TMT_BORDERCOLOR 3801
++#define TMT_FILLCOLOR 3802
++#define TMT_TEXTCOLOR 3803
++#define TMT_EDGELIGHTCOLOR 3804
++#define TMT_EDGEHIGHLIGHTCOLOR 3805
++#define TMT_EDGESHADOWCOLOR 3806
++#define TMT_EDGEDKSHADOWCOLOR 3807
++#define TMT_EDGEFILLCOLOR 3808
++#define TMT_TRANSPARENTCOLOR 3809
++#define TMT_GRADIENTCOLOR1 3810
++#define TMT_GRADIENTCOLOR2 3811
++#define TMT_GRADIENTCOLOR3 3812
++#define TMT_GRADIENTCOLOR4 3813
++#define TMT_GRADIENTCOLOR5 3814
++#define TMT_SHADOWCOLOR 3815
++#define TMT_GLOWCOLOR 3816
++#define TMT_TEXTBORDERCOLOR 3817
++#define TMT_TEXTSHADOWCOLOR 3818
++#define TMT_GLYPHTEXTCOLOR 3819
++#define TMT_GLYPHTRANSPARENTCOLOR 3820
++#define TMT_FILLCOLORHINT 3821
++#define TMT_BORDERCOLORHINT 3822
++#define TMT_ACCENTCOLORHINT 3823
++#define TMT_TEXTCOLORHINT 3824
++#define TMT_HEADING1TEXTCOLOR 3825
++#define TMT_HEADING2TEXTCOLOR 3826
++#define TMT_BODYTEXTCOLOR 3827
++#define TMT_BGTYPE 4001
++#define TMT_BORDERTYPE 4002
++#define TMT_FILLTYPE 4003
++#define TMT_SIZINGTYPE 4004
++#define TMT_HALIGN 4005
++#define TMT_CONTENTALIGNMENT 4006
++#define TMT_VALIGN 4007
++#define TMT_OFFSETTYPE 4008
++#define TMT_ICONEFFECT 4009
++#define TMT_TEXTSHADOWTYPE 4010
++#define TMT_IMAGELAYOUT 4011
++#define TMT_GLYPHTYPE 4012
++#define TMT_IMAGESELECTTYPE 4013
++#define TMT_GLYPHFONTSIZINGTYPE 4014
++#define TMT_TRUESIZESCALINGTYPE 4015
++#define TMT_USERPICTURE 5001
++#define TMT_DEFAULTPANESIZE 5002
++#define TMT_BLENDCOLOR 5003
++#define TMT_CUSTOMSPLITRECT 5004
++#define TMT_ANIMATIONBUTTONRECT 5005
++#define TMT_ANIMATIONDURATION 5006
++#define TMT_TRANSITIONDURATIONS 6000
++#define TMT_SCALEDBACKGROUND 7001
++#define TMT_ATLASIMAGE 8000
++#define TMT_ATLASINPUTIMAGE 8001
++#define TMT_ATLASRECT 8002
++
++/* LINK class */
++#if defined(__GNUC__)
++#define VSCLASS_LINK (const WCHAR []){'L','I','N','K',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_LINK L"LINK"
++#else
++static const WCHAR VSCLASS_LINK[] = {'L','I','N','K',0};
++#endif
++
++enum LINKPARTS {
++    LP_HYPERLINK = 1
++};
++
++enum HYPERLINKSTATES {
++    HLS_NORMALTEXT = 1,
++    HLS_LINKTEXT = 2
++};
++
++/* EMPTYMARKUP class */
++#if defined(__GNUC__)
++#define VSCLASS_EMPTYMARKUP (const WCHAR []){'E','M','P','T','Y','M','A','R','K','U','P',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_EMPTYMARKUP L"EMPTYMARKUP"
++#else
++static const WCHAR VSCLASS_EMPTYMARKUP[] = {'E','M','P','T','Y','M','A','R','K','U','P',0};
++#endif
++
++enum EMPTYMARKUPPARTS {
++    EMP_MARKUPTEXT = 1
++};
++
++enum MARKUPTEXTSTATES {
++    EMT_NORMALTEXT = 1,
++    EMT_LINKTEXT = 2
++};
++
++/* STATIC class */
++#if defined(__GNUC__)
++#define VSCLASS_STATIC (const WCHAR []){'S','T','A','T','I','C',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_STATIC L"STATIC"
++#else
++static const WCHAR VSCLASS_STATIC[] = {'S','T','A','T','I','C',0};
++#endif
++
++enum STATICPARTS {
++    STAT_TEXT = 1
++};
++
++/* PAGE class */
++#if defined(__GNUC__)
++#define VSCLASS_PAGE (const WCHAR []){'P','A','G','E',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_PAGE L"PAGE"
++#else
++static const WCHAR VSCLASS_PAGE[] = {'P','A','G','E',0};
++#endif
++
++enum PAGEPARTS {
++    PGRP_UP = 1,
++    PGRP_DOWN = 2,
++    PGRP_UPHORZ = 3,
++    PGRP_DOWNHORZ = 4
++};
++
++/* MONTHCAL class */
++#if defined(__GNUC__)
++#define VSCLASS_MONTHCAL (const WCHAR []){'M','O','N','T','H','C','A','L',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_MONTHCAL L"MONTHCAL"
++#else
++static const WCHAR VSCLASS_MONTHCAL[] = {'M','O','N','T','H','C','A','L',0};
++#endif
++
++enum MONTHCALPARTS {
++    MC_BACKGROUND = 1,
++    MC_BORDERS = 2,
++    MC_GRIDBACKGROUND = 3,
++    MC_COLHEADERSPLITTER = 4,
++    MC_GRIDCELLBACKGROUND = 5,
++    MC_GRIDCELL = 6,
++    MC_GRIDCELLUPPER = 7,
++    MC_TRAILINGGRIDCELL = 8,
++    MC_TRAILINGGRIDCELLUPPER = 9,
++    MC_NAVNEXT = 10,
++    MC_NAVPREV = 11
++};
++
++enum GRIDCELLBACKGROUNDSTATES {
++    MCGCB_SELECTED = 1,
++    MCGCB_HOT = 2,
++    MCGCB_SELECTEDHOT = 3,
++    MCGCB_SELECTEDNOTFOCUSED = 4,
++    MCGCB_TODAY = 5
++};
++
++enum GRIDCELLSTATES {
++    MCGC_HOT = 1,
++    MCGC_HASSTATE = 2,
++    MCGC_HASSTATEHOT = 3,
++    MCGC_TODAY = 4
++};
++
++enum GRIDCELLUPPERSTATES {
++    MCGCU_HOT = 1,
++    MCGCU_HASSTATE = 2,
++    MCGCU_HASSTATEHOT = 3
++};
++
++enum TRAILINGGRIDCELLSTATES {
++    MCTGC_HOT = 1,
++    MCTGC_HASSTATE = 2,
++    MCTGC_HASSTATEHOT = 3,
++    MCTGC_TODAY = 4
++};
++
++enum TRAILINGGRIDCELLUPPERSTATES {
++    MCTGCU_HOT = 1,
++    MCTGCU_HASSTATE = 2,
++    MCTGCU_HASSTATEHOT = 3
++};
++
++enum NAVNEXTSTATES {
++    MCNN_NORMAL = 1,
++    MCNN_HOT = 2,
++    MCNN_PRESSED = 3,
++    MCNN_DISABLED = 4
++};
++
++enum NAVPREVSTATES {
++    MCNP_NORMAL = 1,
++    MCNP_HOT = 2,
++    MCNP_PRESSED = 3,
++    MCNP_DISABLED = 4
++};
++
++/* CLOCK class */
++#if defined(__GNUC__)
++#define VSCLASS_CLOCK (const WCHAR []){'C','L','O','C','K',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_CLOCK L"CLOCK"
++#else
++static const WCHAR VSCLASS_CLOCK[] = {'C','L','O','C','K',0};
++#endif
++
++enum CLOCKPARTS {
++    CLP_TIME = 1
++};
++
++enum CLOCKSTATES {
++    CLS_NORMAL = 1,
++    CLS_HOT = 2,
++    CLS_PRESSED = 3
++};
++
++/* TRAYNOTIFY class */
++#if defined(__GNUC__)
++#define VSCLASS_TRAYNOTIFY (const WCHAR []){'T','R','A','Y','N','O','T','I','F','Y',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TRAYNOTIFY L"TRAYNOTIFY"
++#else
++static const WCHAR VSCLASS_TRAYNOTIFY[] = {'T','R','A','Y','N','O','T','I','F','Y',0};
++#endif
++
++enum TRAYNOTIFYPARTS {
++    TNP_BACKGROUND = 1,
++    TNP_ANIMBACKGROUND = 2
++};
++
++/* TASKBAR class */
++#if defined(__GNUC__)
++#define VSCLASS_TASKBAR (const WCHAR []){'T','A','S','K','B','A','R',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TASKBAR L"TASKBAR"
++#else
++static const WCHAR VSCLASS_TASKBAR[] = {'T','A','S','K','B','A','R',0};
++#endif
++
++enum TASKBARPARTS {
++    TBP_BACKGROUNDBOTTOM = 1,
++    TBP_BACKGROUNDRIGHT = 2,
++    TBP_BACKGROUNDTOP = 3,
++    TBP_BACKGROUNDLEFT = 4,
++    TBP_SIZINGBARBOTTOM = 5,
++    TBP_SIZINGBARRIGHT = 6,
++    TBP_SIZINGBARTOP = 7,
++    TBP_SIZINGBARLEFT = 8
++};
++
++/* TASKBAND class */
++#if defined(__GNUC__)
++#define VSCLASS_TASKBAND (const WCHAR []){'T','A','S','K','B','A','N','D',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_TASKBAND L"TASKBAND"
++#else
++static const WCHAR VSCLASS_TASKBAND[] = {'T','A','S','K','B','A','N','D',0};
++#endif
++
++enum TASKBANDPARTS {
++    TDP_GROUPCOUNT = 1,
++    TDP_FLASHBUTTON = 2,
++    TDP_FLASHBUTTONGROUPMENU = 3
++};
++
++/* STARTPANEL class */
++#if defined(__GNUC__)
++#define VSCLASS_STARTPANEL (const WCHAR []){'S','T','A','R','T','P','A','N','E','L',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_STARTPANEL L"STARTPANEL"
++#else
++static const WCHAR VSCLASS_STARTPANEL[] = {'S','T','A','R','T','P','A','N','E','L',0};
++#endif
++
++enum STARTPANELPARTS {
++    SPP_USERPANE = 1,
++    SPP_MOREPROGRAMS = 2,
++    SPP_MOREPROGRAMSARROW = 3,
++    SPP_PROGLIST = 4,
++    SPP_PROGLISTSEPARATOR = 5,
++    SPP_PLACESLIST = 6,
++    SPP_PLACESLISTSEPARATOR = 7,
++    SPP_LOGOFF = 8,
++    SPP_LOGOFFBUTTONS = 9,
++    SPP_USERPICTURE = 10,
++    SPP_PREVIEW = 11,
++    SPP_MOREPROGRAMSTAB = 12,
++    SPP_NSCHOST = 13,
++    SPP_SOFTWAREEXPLORER = 14,
++    SPP_OPENBOX = 15,
++    SPP_SEARCHVIEW = 16,
++    SPP_MOREPROGRAMSARROWBACK = 17,
++    SPP_TOPMATCH = 18,
++    SPP_LOGOFFSPLITBUTTONDROPDOWN = 19
++};
++
++enum MOREPROGRAMSTABSTATES {
++    SPMPT_NORMAL = 1,
++    SPMPT_HOT = 2,
++    SPMPT_SELECTED = 3,
++    SPMPT_DISABLED = 4,
++    SPMPT_FOCUSED = 5
++};
++
++enum SOFTWAREEXPLORERSTATES {
++    SPSE_NORMAL = 1,
++    SPSE_HOT = 2,
++    SPSE_SELECTED = 3,
++    SPSE_DISABLED = 4,
++    SPSE_FOCUSED = 5
++};
++
++enum OPENBOXSTATES {
++    SPOB_NORMAL = 1,
++    SPOB_HOT = 2,
++    SPOB_SELECTED = 3,
++    SPOB_DISABLED = 4,
++    SPOB_FOCUSED = 5
++};
++
++enum MOREPROGRAMSARROWSTATES {
++    SPS_NORMAL = 1,
++    SPS_HOT = 2,
++    SPS_PRESSED = 3
++};
++
++enum MOREPROGRAMSARROWBACKSTATES {
++    SPSB_NORMAL = 1,
++    SPSB_HOT = 2,
++    SPSB_PRESSED = 3
++};
++
++enum LOGOFFBUTTONSSTATES {
++    SPLS_NORMAL = 1,
++    SPLS_HOT = 2,
++    SPLS_PRESSED = 3
++};
++
++/* MENUBAND class */
++#if defined(__GNUC__)
++#define VSCLASS_MENUBAND (const WCHAR []){'M','E','N','U','B','A','N','D',0}
++#elif defined(_MSC_VER)
++#define VSCLASS_MENUBAND L"MENUBAND"
++#else
++static const WCHAR VSCLASS_MENUBAND[] = {'M','E','N','U','B','A','N','D',0};
++#endif
++
++enum MENUBANDPARTS {
++    MDP_NEWAPPBUTTON = 1,
++    MDP_SEPERATOR = 2
++};
++
++enum MENUBANDSTATES {
++    MDS_NORMAL = 1,
++    MDS_HOT = 2,
++    MDS_PRESSED = 3,
++    MDS_DISABLED = 4,
++    MDS_CHECKED = 5,
++    MDS_HOTCHECKED = 6
++};
++
++#endif /* __VSSYM32_H__ */
+diff --git a/legacy-compat/include/winhttp.h b/legacy-compat/include/winhttp.h
+new file mode 100644
+index 0000000..247e5f8
+--- /dev/null
++++ b/legacy-compat/include/winhttp.h
+@@ -0,0 +1,944 @@
++#ifndef WINBOOL
++#define WINBOOL BOOL
++#endif
++/*
++ * Copyright (C) 2007 Francois Gouget
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_WINHTTP_H
++#define __WINE_WINHTTP_H
++
++#ifdef _WIN64
++#pragma pack(push,8)
++#else
++#pragma pack(push,4)
++#endif
++
++#ifdef _WINHTTP_INTERNAL_
++# define WINHTTPAPI
++#else
++# define WINHTTPAPI DECLSPEC_IMPORT
++#endif
++
++#define BOOLAPI WINHTTPAPI WINBOOL WINAPI
++
++
++typedef LPVOID HINTERNET;
++typedef HINTERNET *LPHINTERNET;
++
++#define INTERNET_DEFAULT_PORT           0
++#define INTERNET_DEFAULT_HTTP_PORT      80
++#define INTERNET_DEFAULT_HTTPS_PORT     443
++typedef WORD INTERNET_PORT;
++typedef INTERNET_PORT *LPINTERNET_PORT;
++
++/* Yes, these values contradict wininet.h */
++#define INTERNET_SCHEME_HTTP            1
++#define INTERNET_SCHEME_HTTPS           2
++#define INTERNET_SCHEME_FTP             3
++#define INTERNET_SCHEME_SOCKS           4
++typedef int INTERNET_SCHEME, *LPINTERNET_SCHEME;
++
++#define ICU_ESCAPE  0x80000000
++#define ICU_ESCAPE_AUTHORITY 0x00002000
++#define ICU_REJECT_USERPWD   0x00004000
++
++/* flags for WinHttpOpen */
++#define WINHTTP_FLAG_ASYNC              0x10000000
++#define WINHTTP_FLAG_SECURE_DEFAULTS    0x30000000
++
++/* flags for WinHttpOpenRequest */
++#define WINHTTP_FLAG_ESCAPE_PERCENT         0x00000004
++#define WINHTTP_FLAG_NULL_CODEPAGE          0x00000008
++#define WINHTTP_FLAG_ESCAPE_DISABLE         0x00000040
++#define WINHTTP_FLAG_ESCAPE_DISABLE_QUERY   0x00000080
++#define WINHTTP_FLAG_BYPASS_PROXY_CACHE     0x00000100
++#define WINHTTP_FLAG_REFRESH                WINHTTP_FLAG_BYPASS_PROXY_CACHE
++#define WINHTTP_FLAG_AUTOMATIC_CHUNKING     0x00000200
++#define WINHTTP_FLAG_SECURE                 0x00800000
++
++#define WINHTTP_ACCESS_TYPE_DEFAULT_PROXY   0
++#define WINHTTP_ACCESS_TYPE_NO_PROXY        1
++#define WINHTTP_ACCESS_TYPE_NAMED_PROXY     3
++#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
++
++#define WINHTTP_NO_PROXY_NAME               NULL
++#define WINHTTP_NO_PROXY_BYPASS             NULL
++
++#define WINHTTP_NO_CLIENT_CERT_CONTEXT      NULL
++
++#define WINHTTP_NO_REFERER                  NULL
++#define WINHTTP_DEFAULT_ACCEPT_TYPES        NULL
++
++#define WINHTTP_NO_ADDITIONAL_HEADERS       NULL
++#define WINHTTP_NO_REQUEST_DATA             NULL
++
++#define WINHTTP_HEADER_NAME_BY_INDEX        NULL
++#define WINHTTP_NO_OUTPUT_BUFFER            NULL
++#define WINHTTP_NO_HEADER_INDEX             NULL
++
++#define WINHTTP_ADDREQ_INDEX_MASK                    0x0000FFFF
++#define WINHTTP_ADDREQ_FLAGS_MASK                    0xFFFF0000
++#define WINHTTP_ADDREQ_FLAG_ADD_IF_NEW               0x10000000
++#define WINHTTP_ADDREQ_FLAG_ADD                      0x20000000
++#define WINHTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA      0x40000000
++#define WINHTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON  0x01000000
++#define WINHTTP_ADDREQ_FLAG_COALESCE                 WINHTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA
++#define WINHTTP_ADDREQ_FLAG_REPLACE                  0x80000000
++
++#define WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH 0
++
++/* flags for WinHttp{Set/Query}Options */
++#define WINHTTP_FIRST_OPTION                         WINHTTP_OPTION_CALLBACK
++#define WINHTTP_OPTION_CALLBACK                       1
++#define WINHTTP_OPTION_RESOLVE_TIMEOUT                2
++#define WINHTTP_OPTION_CONNECT_TIMEOUT                3
++#define WINHTTP_OPTION_CONNECT_RETRIES                4
++#define WINHTTP_OPTION_SEND_TIMEOUT                   5
++#define WINHTTP_OPTION_RECEIVE_TIMEOUT                6
++#define WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT       7
++#define WINHTTP_OPTION_HANDLE_TYPE                    9
++#define WINHTTP_OPTION_READ_BUFFER_SIZE              12
++#define WINHTTP_OPTION_WRITE_BUFFER_SIZE             13
++#define WINHTTP_OPTION_PARENT_HANDLE                 21
++#define WINHTTP_OPTION_EXTENDED_ERROR                24
++#define WINHTTP_OPTION_SECURITY_FLAGS                31
++#define WINHTTP_OPTION_SECURITY_CERTIFICATE_STRUCT   32
++#define WINHTTP_OPTION_URL                           34
++#define WINHTTP_OPTION_SECURITY_KEY_BITNESS          36
++#define WINHTTP_OPTION_PROXY                         38
++#define WINHTTP_OPTION_PROXY_RESULT_ENTRY            39
++#define WINHTTP_OPTION_USER_AGENT                    41
++#define WINHTTP_OPTION_CONTEXT_VALUE                 45
++#define WINHTTP_OPTION_CLIENT_CERT_CONTEXT           47
++#define WINHTTP_OPTION_REQUEST_PRIORITY              58
++#define WINHTTP_OPTION_HTTP_VERSION                  59
++#define WINHTTP_OPTION_DISABLE_FEATURE               63
++#define WINHTTP_OPTION_CODEPAGE                      68
++#define WINHTTP_OPTION_MAX_CONNS_PER_SERVER          73
++#define WINHTTP_OPTION_MAX_CONNS_PER_1_0_SERVER      74
++#define WINHTTP_OPTION_AUTOLOGON_POLICY              77
++#define WINHTTP_OPTION_SERVER_CERT_CONTEXT           78
++#define WINHTTP_OPTION_ENABLE_FEATURE                79
++#define WINHTTP_OPTION_WORKER_THREAD_COUNT           80
++#define WINHTTP_OPTION_PASSPORT_COBRANDING_TEXT      81
++#define WINHTTP_OPTION_PASSPORT_COBRANDING_URL       82
++#define WINHTTP_OPTION_CONFIGURE_PASSPORT_AUTH       83
++#define WINHTTP_OPTION_SECURE_PROTOCOLS              84
++#define WINHTTP_OPTION_ENABLETRACING                 85
++#define WINHTTP_OPTION_PASSPORT_SIGN_OUT             86
++#define WINHTTP_OPTION_PASSPORT_RETURN_URL           87
++#define WINHTTP_OPTION_REDIRECT_POLICY               88
++#define WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS  89
++#define WINHTTP_OPTION_MAX_HTTP_STATUS_CONTINUE      90
++#define WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE      91
++#define WINHTTP_OPTION_MAX_RESPONSE_DRAIN_SIZE       92
++#define WINHTTP_OPTION_CONNECTION_INFO               93
++#define WINHTTP_OPTION_CLIENT_CERT_ISSUER_LIST       94
++#define WINHTTP_OPTION_SPN                           96
++#define WINHTTP_OPTION_GLOBAL_PROXY_CREDS            97
++#define WINHTTP_OPTION_GLOBAL_SERVER_CREDS           98
++#define WINHTTP_OPTION_UNLOAD_NOTIFY_EVENT           99
++#define WINHTTP_OPTION_REJECT_USERPWD_IN_URL         100
++#define WINHTTP_OPTION_USE_GLOBAL_SERVER_CREDENTIALS 101
++#define WINHTTP_OPTION_RECEIVE_PROXY_CONNECT_RESPONSE   103
++#define WINHTTP_OPTION_IS_PROXY_CONNECT_RESPONSE        104
++#define WINHTTP_OPTION_SERVER_SPN_USED                  106
++#define WINHTTP_OPTION_PROXY_SPN_USED                   107
++#define WINHTTP_OPTION_SERVER_CBT                       108
++#define WINHTTP_OPTION_UNSAFE_HEADER_PARSING            110
++#define WINHTTP_OPTION_ASSURED_NON_BLOCKING_CALLBACKS   111
++#define WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET            114
++#define WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT         115
++#define WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL    116
++#define WINHTTP_OPTION_DECOMPRESSION                    118
++#define WINHTTP_OPTION_WEB_SOCKET_RECEIVE_BUFFER_SIZE   122
++#define WINHTTP_OPTION_WEB_SOCKET_SEND_BUFFER_SIZE      123
++#define WINHTTP_OPTION_TCP_PRIORITY_HINT                128
++#define WINHTTP_OPTION_CONNECTION_FILTER                131
++#define WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL             133
++#define WINHTTP_OPTION_HTTP_PROTOCOL_USED               134
++#define WINHTTP_OPTION_KDC_PROXY_SETTINGS               136
++#define WINHTTP_OPTION_PROXY_DISABLE_SERVICE_CALLS      137
++#define WINHTTP_OPTION_ENCODE_EXTRA                     138
++#define WINHTTP_OPTION_DISABLE_STREAM_QUEUE             139
++#define WINHTTP_OPTION_IPV6_FAST_FALLBACK               140
++#define WINHTTP_OPTION_CONNECTION_STATS_V0              141
++#define WINHTTP_OPTION_REQUEST_TIMES                    142
++#define WINHTTP_OPTION_EXPIRE_CONNECTION                143
++#define WINHTTP_OPTION_DISABLE_SECURE_PROTOCOL_FALLBACK 144
++#define WINHTTP_OPTION_HTTP_PROTOCOL_REQUIRED           145
++#define WINHTTP_OPTION_REQUEST_STATS                    146
++#define WINHTTP_OPTION_SERVER_CERT_CHAIN_CONTEXT        147
++#define WINHTTP_OPTION_CONNECTION_STATS_V1              150
++#define WINHTTP_OPTION_SECURITY_INFO                    151
++#define WINHTTP_OPTION_TCP_KEEPALIVE                    152
++#define WINHTTP_OPTION_TCP_FAST_OPEN                    153
++#define WINHTTP_OPTION_TCP_FALSE_START                  154
++#define WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE   155
++#define WINHTTP_OPTION_TLS_PROTOCOL_INSECURE_FALLBACK   158
++#define WINHTTP_OPTION_STREAM_ERROR_CODE                159
++#define WINHTTP_OPTION_REQUIRE_STREAM_END               160
++#define WINHTTP_OPTION_ENABLE_HTTP2_PLUS_CLIENT_CERT    161
++#define WINHTTP_OPTION_FAILED_CONNECTION_RETRIES        162
++#define WINHTTP_OPTION_HTTP2_KEEPALIVE                  164
++#define WINHTTP_OPTION_RESOLUTION_HOSTNAME              165
++#define WINHTTP_OPTION_SET_TOKEN_BINDING                166
++#define WINHTTP_OPTION_TOKEN_BINDING_PUBLIC_KEY         167
++#define WINHTTP_OPTION_REFERER_TOKEN_BINDING_HOSTNAME   168
++#define WINHTTP_OPTION_HTTP2_PLUS_TRANSFER_ENCODING     169
++#define WINHTTP_OPTION_RESOLVER_CACHE_CONFIG            170
++#define WINHTTP_OPTION_DISABLE_CERT_CHAIN_BUILDING      171
++#define WINHTTP_OPTION_BACKGROUND_CONNECTIONS           172
++#define WINHTTP_OPTION_FIRST_AVAILABLE_CONNECTION       173
++#define WINHTTP_OPTION_TCP_PRIORITY_STATUS              177
++#define WINHTTP_OPTION_CONNECTION_GUID                  178
++#define WINHTTP_OPTION_MATCH_CONNECTION_GUID            179
++#define WINHTTP_OPTION_HTTP2_RECEIVE_WINDOW             183
++#define WINHTTP_OPTION_FEATURE_SUPPORTED                184
++#define WINHTTP_OPTION_QUIC_STATS                       185
++#define WINHTTP_OPTION_HTTP3_KEEPALIVE                  188
++#define WINHTTP_OPTION_HTTP3_HANDSHAKE_TIMEOUT          189
++#define WINHTTP_OPTION_HTTP3_INITIAL_RTT                190
++#define WINHTTP_OPTION_HTTP3_STREAM_ERROR_CODE          191
++#define WINHTTP_OPTION_REQUEST_ANNOTATION               192
++#define WINHTTP_OPTION_DISABLE_PROXY_AUTH_SCHEMES       193
++#define WINHTTP_OPTION_REVERT_IMPERSONATION_SERVER_CERT 194
++#define WINHTTP_OPTION_DISABLE_GLOBAL_POOLING           195
++#define WINHTTP_OPTION_USE_SESSION_SCH_CRED             196
++#define WINHTTP_OPTION_QUIC_STATS_V2                    200
++#define WINHTTP_OPTION_QUIC_STREAM_STATS                202
++#define WINHTTP_OPTION_USE_LOOKASIDE                    203
++#define WINHTTP_OPTION_ERROR_LOG_GUID                   204
++#define WINHTTP_OPTION_ENABLE_FAST_FORWARDING           205
++#define WINHTTP_OPTION_FAST_FORWARDING_RESPONSE_DATA    206
++#define WINHTTP_OPTION_UPGRADE_TO_PROTOCOL              207
++#define WINHTTP_OPTION_CONNECTION_STATS_V2              208
++#define WINHTTP_OPTION_FAST_FORWARDING_RESPONSE_STATUS  209
++
++#define WINHTTP_LAST_OPTION                          WINHTTP_OPTION_FAST_FORWARDING_RESPONSE_STATUS
++#define WINHTTP_OPTION_USERNAME                      0x1000
++#define WINHTTP_OPTION_PASSWORD                      0x1001
++#define WINHTTP_OPTION_PROXY_USERNAME                0x1002
++#define WINHTTP_OPTION_PROXY_PASSWORD                0x1003
++
++#define WINHTTP_CONNS_PER_SERVER_UNLIMITED 0xFFFFFFFF
++
++#define WINHTTP_DECOMPRESSION_FLAG_GZIP     0x00000001
++#define WINHTTP_DECOMPRESSION_FLAG_DEFLATE  0x00000002
++
++#define WINHTTP_DECOMPRESSION_FLAG_ALL ( WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE )
++
++#define WINHTTP_PROTOCOL_FLAG_HTTP2 0x1
++#define WINHTTP_PROTOCOL_FLAG_HTTP3 0x2
++#define WINHTTP_PROTOCOL_MASK (WINHTTP_PROTOCOL_FLAG_HTTP2 | WINHTTP_PROTOCOL_FLAG_HTTP3)
++
++#define WINHTTP_AUTOLOGON_SECURITY_LEVEL_MEDIUM   0
++#define WINHTTP_AUTOLOGON_SECURITY_LEVEL_LOW      1
++#define WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH     2
++#define WINHTTP_AUTOLOGON_SECURITY_LEVEL_DEFAULT  WINHTTP_AUTOLOGON_SECURITY_LEVEL_MEDIUM
++
++#define WINHTTP_OPTION_REDIRECT_POLICY_NEVER                        0
++#define WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP       1
++#define WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS                       2
++#define WINHTTP_OPTION_REDIRECT_POLICY_LAST            WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS
++#define WINHTTP_OPTION_REDIRECT_POLICY_DEFAULT         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
++
++#define WINHTTP_DISABLE_PASSPORT_AUTH    0x00000000
++#define WINHTTP_ENABLE_PASSPORT_AUTH     0x10000000
++#define WINHTTP_DISABLE_PASSPORT_KEYRING 0x20000000
++#define WINHTTP_ENABLE_PASSPORT_KEYRING  0x40000000
++
++#define WINHTTP_DISABLE_COOKIES                   0x00000001
++#define WINHTTP_DISABLE_REDIRECTS                 0x00000002
++#define WINHTTP_DISABLE_AUTHENTICATION            0x00000004
++#define WINHTTP_DISABLE_KEEP_ALIVE                0x00000008
++#define WINHTTP_ENABLE_SSL_REVOCATION             0x00000001
++#define WINHTTP_ENABLE_SSL_REVERT_IMPERSONATION   0x00000002
++#define WINHTTP_DISABLE_SPN_SERVER_PORT           0x00000000
++#define WINHTTP_ENABLE_SPN_SERVER_PORT            0x00000001
++#define WINHTTP_OPTION_SPN_MASK                   WINHTTP_ENABLE_SPN_SERVER_PORT
++
++/* WinHTTP error codes */
++#define WINHTTP_ERROR_BASE                                  12000
++#define ERROR_WINHTTP_OUT_OF_HANDLES                        (WINHTTP_ERROR_BASE + 1)
++#define ERROR_WINHTTP_TIMEOUT                               (WINHTTP_ERROR_BASE + 2)
++#define ERROR_WINHTTP_INTERNAL_ERROR                        (WINHTTP_ERROR_BASE + 4)
++#define ERROR_WINHTTP_INVALID_URL                           (WINHTTP_ERROR_BASE + 5)
++#define ERROR_WINHTTP_UNRECOGNIZED_SCHEME                   (WINHTTP_ERROR_BASE + 6)
++#define ERROR_WINHTTP_NAME_NOT_RESOLVED                     (WINHTTP_ERROR_BASE + 7)
++#define ERROR_WINHTTP_INVALID_OPTION                        (WINHTTP_ERROR_BASE + 9)
++#define ERROR_WINHTTP_OPTION_NOT_SETTABLE                   (WINHTTP_ERROR_BASE + 11)
++#define ERROR_WINHTTP_SHUTDOWN                              (WINHTTP_ERROR_BASE + 12)
++#define ERROR_WINHTTP_LOGIN_FAILURE                         (WINHTTP_ERROR_BASE + 15)
++#define ERROR_WINHTTP_OPERATION_CANCELLED                   (WINHTTP_ERROR_BASE + 17)
++#define ERROR_WINHTTP_INCORRECT_HANDLE_TYPE                 (WINHTTP_ERROR_BASE + 18)
++#define ERROR_WINHTTP_INCORRECT_HANDLE_STATE                (WINHTTP_ERROR_BASE + 19)
++#define ERROR_WINHTTP_CANNOT_CONNECT                        (WINHTTP_ERROR_BASE + 29)
++#define ERROR_WINHTTP_CONNECTION_ERROR                      (WINHTTP_ERROR_BASE + 30)
++#define ERROR_WINHTTP_RESEND_REQUEST                        (WINHTTP_ERROR_BASE + 32)
++#define ERROR_WINHTTP_SECURE_CERT_DATE_INVALID              (WINHTTP_ERROR_BASE + 37)
++#define ERROR_WINHTTP_SECURE_CERT_CN_INVALID                (WINHTTP_ERROR_BASE + 38)
++#define ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED               (WINHTTP_ERROR_BASE + 44)
++#define ERROR_WINHTTP_SECURE_INVALID_CA                     (WINHTTP_ERROR_BASE + 45)
++#define ERROR_WINHTTP_SECURE_CERT_REV_FAILED                (WINHTTP_ERROR_BASE + 57)
++#define ERROR_WINHTTP_CANNOT_CALL_BEFORE_OPEN               (WINHTTP_ERROR_BASE + 100)
++#define ERROR_WINHTTP_CANNOT_CALL_BEFORE_SEND               (WINHTTP_ERROR_BASE + 101)
++#define ERROR_WINHTTP_CANNOT_CALL_AFTER_SEND                (WINHTTP_ERROR_BASE + 102)
++#define ERROR_WINHTTP_CANNOT_CALL_AFTER_OPEN                (WINHTTP_ERROR_BASE + 103)
++#define ERROR_WINHTTP_HEADER_NOT_FOUND                      (WINHTTP_ERROR_BASE + 150)
++#define ERROR_WINHTTP_INVALID_SERVER_RESPONSE               (WINHTTP_ERROR_BASE + 152)
++#define ERROR_WINHTTP_INVALID_HEADER                        (WINHTTP_ERROR_BASE + 153)
++#define ERROR_WINHTTP_INVALID_QUERY_REQUEST                 (WINHTTP_ERROR_BASE + 154)
++#define ERROR_WINHTTP_HEADER_ALREADY_EXISTS                 (WINHTTP_ERROR_BASE + 155)
++#define ERROR_WINHTTP_REDIRECT_FAILED                       (WINHTTP_ERROR_BASE + 156)
++#define ERROR_WINHTTP_SECURE_CHANNEL_ERROR                  (WINHTTP_ERROR_BASE + 157)
++#define ERROR_WINHTTP_BAD_AUTO_PROXY_SCRIPT                 (WINHTTP_ERROR_BASE + 166)
++#define ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT             (WINHTTP_ERROR_BASE + 167)
++#define ERROR_WINHTTP_SECURE_INVALID_CERT                   (WINHTTP_ERROR_BASE + 169)
++#define ERROR_WINHTTP_SECURE_CERT_REVOKED                   (WINHTTP_ERROR_BASE + 170)
++#define ERROR_WINHTTP_NOT_INITIALIZED                       (WINHTTP_ERROR_BASE + 172)
++#define ERROR_WINHTTP_SECURE_FAILURE                        (WINHTTP_ERROR_BASE + 175)
++#define ERROR_WINHTTP_UNHANDLED_SCRIPT_TYPE                 (WINHTTP_ERROR_BASE + 176)
++#define ERROR_WINHTTP_SCRIPT_EXECUTION_ERROR                (WINHTTP_ERROR_BASE + 177)
++#define ERROR_WINHTTP_AUTO_PROXY_SERVICE_ERROR              (WINHTTP_ERROR_BASE + 178)
++#define ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE               (WINHTTP_ERROR_BASE + 179)
++#define ERROR_WINHTTP_AUTODETECTION_FAILED                  (WINHTTP_ERROR_BASE + 180)
++#define ERROR_WINHTTP_HEADER_COUNT_EXCEEDED                 (WINHTTP_ERROR_BASE + 181)
++#define ERROR_WINHTTP_HEADER_SIZE_OVERFLOW                  (WINHTTP_ERROR_BASE + 182)
++#define ERROR_WINHTTP_CHUNKED_ENCODING_HEADER_SIZE_OVERFLOW (WINHTTP_ERROR_BASE + 183)
++#define ERROR_WINHTTP_RESPONSE_DRAIN_OVERFLOW               (WINHTTP_ERROR_BASE + 184)
++#define ERROR_WINHTTP_CLIENT_CERT_NO_PRIVATE_KEY            (WINHTTP_ERROR_BASE + 185)
++#define ERROR_WINHTTP_CLIENT_CERT_NO_ACCESS_PRIVATE_KEY     (WINHTTP_ERROR_BASE + 186)
++#define ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED_PROXY         (WINHTTP_ERROR_BASE + 187)
++#define ERROR_WINHTTP_SECURE_FAILURE_PROXY                  (WINHTTP_ERROR_BASE + 188)
++#define ERROR_WINHTTP_RESERVED_189                          (WINHTTP_ERROR_BASE + 189)
++#define ERROR_WINHTTP_HTTP_PROTOCOL_MISMATCH                (WINHTTP_ERROR_BASE + 190)
++#define ERROR_WINHTTP_GLOBAL_CALLBACK_FAILED                (WINHTTP_ERROR_BASE + 191)
++#define ERROR_WINHTTP_FEATURE_DISABLED                      (WINHTTP_ERROR_BASE + 192)
++#define ERROR_WINHTTP_FAST_FORWARDING_NOT_SUPPORTED         (WINHTTP_ERROR_BASE + 193)
++
++#define WINHTTP_ERROR_LAST                                  (WINHTTP_ERROR_BASE + 193)
++
++#define WINHTTP_RESET_STATE                     0x00000001
++#define WINHTTP_RESET_SWPAD_CURRENT_NETWORK     0x00000002
++#define WINHTTP_RESET_SWPAD_ALL                 0x00000004
++#define WINHTTP_RESET_SCRIPT_CACHE              0x00000008
++#define WINHTTP_RESET_ALL                       0x0000FFFF
++#define WINHTTP_RESET_NOTIFY_NETWORK_CHANGED    0x00010000
++#define WINHTTP_RESET_OUT_OF_PROC               0x00020000
++#define WINHTTP_RESET_DISCARD_RESOLVERS         0x00040000
++
++/* WinHttp status codes */
++#define HTTP_STATUS_CONTINUE            100
++#define HTTP_STATUS_SWITCH_PROTOCOLS    101
++#define HTTP_STATUS_OK                  200
++#define HTTP_STATUS_CREATED             201
++#define HTTP_STATUS_ACCEPTED            202
++#define HTTP_STATUS_PARTIAL             203
++#define HTTP_STATUS_NO_CONTENT          204
++#define HTTP_STATUS_RESET_CONTENT       205
++#define HTTP_STATUS_PARTIAL_CONTENT     206
++#define HTTP_STATUS_WEBDAV_MULTI_STATUS 207
++#define HTTP_STATUS_AMBIGUOUS           300
++#define HTTP_STATUS_MOVED               301
++#define HTTP_STATUS_REDIRECT            302
++#define HTTP_STATUS_REDIRECT_METHOD     303
++#define HTTP_STATUS_NOT_MODIFIED        304
++#define HTTP_STATUS_USE_PROXY           305
++#define HTTP_STATUS_REDIRECT_KEEP_VERB  307
++#define HTTP_STATUS_PERMANENT_REDIRECT  308
++#define HTTP_STATUS_BAD_REQUEST         400
++#define HTTP_STATUS_DENIED              401
++#define HTTP_STATUS_PAYMENT_REQ         402
++#define HTTP_STATUS_FORBIDDEN           403
++#define HTTP_STATUS_NOT_FOUND           404
++#define HTTP_STATUS_BAD_METHOD          405
++#define HTTP_STATUS_NONE_ACCEPTABLE     406
++#define HTTP_STATUS_PROXY_AUTH_REQ      407
++#define HTTP_STATUS_REQUEST_TIMEOUT     408
++#define HTTP_STATUS_CONFLICT            409
++#define HTTP_STATUS_GONE                410
++#define HTTP_STATUS_LENGTH_REQUIRED     411
++#define HTTP_STATUS_PRECOND_FAILED      412
++#define HTTP_STATUS_REQUEST_TOO_LARGE   413
++#define HTTP_STATUS_URI_TOO_LONG        414
++#define HTTP_STATUS_UNSUPPORTED_MEDIA   415
++#define HTTP_STATUS_RETRY_WITH          449
++#define HTTP_STATUS_SERVER_ERROR        500
++#define HTTP_STATUS_NOT_SUPPORTED       501
++#define HTTP_STATUS_BAD_GATEWAY         502
++#define HTTP_STATUS_SERVICE_UNAVAIL     503
++#define HTTP_STATUS_GATEWAY_TIMEOUT     504
++#define HTTP_STATUS_VERSION_NOT_SUP     505
++#define HTTP_STATUS_FIRST               HTTP_STATUS_CONTINUE
++#define HTTP_STATUS_LAST                HTTP_STATUS_VERSION_NOT_SUP
++
++#define SECURITY_FLAG_IGNORE_UNKNOWN_CA         0x00000100
++#define SECURITY_FLAG_IGNORE_CERT_DATE_INVALID  0x00002000
++#define SECURITY_FLAG_IGNORE_CERT_CN_INVALID    0x00001000
++#define SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE   0x00000200
++#define SECURITY_FLAG_SECURE                    0x00000001
++#define SECURITY_FLAG_STRENGTH_WEAK             0x10000000
++#define SECURITY_FLAG_STRENGTH_MEDIUM           0x40000000
++#define SECURITY_FLAG_STRENGTH_STRONG           0x20000000
++
++#define ICU_NO_ENCODE          0x20000000
++#define ICU_DECODE             0x10000000
++#define ICU_NO_META            0x08000000
++#define ICU_ENCODE_SPACES_ONLY 0x04000000
++#define ICU_BROWSER_MODE       0x02000000
++#define ICU_ENCODE_PERCENT     0x00001000
++
++/* Query flags */
++#define WINHTTP_QUERY_MIME_VERSION                 0
++#define WINHTTP_QUERY_CONTENT_TYPE                 1
++#define WINHTTP_QUERY_CONTENT_TRANSFER_ENCODING    2
++#define WINHTTP_QUERY_CONTENT_ID                   3
++#define WINHTTP_QUERY_CONTENT_DESCRIPTION          4
++#define WINHTTP_QUERY_CONTENT_LENGTH               5
++#define WINHTTP_QUERY_CONTENT_LANGUAGE             6
++#define WINHTTP_QUERY_ALLOW                        7
++#define WINHTTP_QUERY_PUBLIC                       8
++#define WINHTTP_QUERY_DATE                         9
++#define WINHTTP_QUERY_EXPIRES                      10
++#define WINHTTP_QUERY_LAST_MODIFIED                11
++#define WINHTTP_QUERY_MESSAGE_ID                   12
++#define WINHTTP_QUERY_URI                          13
++#define WINHTTP_QUERY_DERIVED_FROM                 14
++#define WINHTTP_QUERY_COST                         15
++#define WINHTTP_QUERY_LINK                         16
++#define WINHTTP_QUERY_PRAGMA                       17
++#define WINHTTP_QUERY_VERSION                      18
++#define WINHTTP_QUERY_STATUS_CODE                  19
++#define WINHTTP_QUERY_STATUS_TEXT                  20
++#define WINHTTP_QUERY_RAW_HEADERS                  21
++#define WINHTTP_QUERY_RAW_HEADERS_CRLF             22
++#define WINHTTP_QUERY_CONNECTION                   23
++#define WINHTTP_QUERY_ACCEPT                       24
++#define WINHTTP_QUERY_ACCEPT_CHARSET               25
++#define WINHTTP_QUERY_ACCEPT_ENCODING              26
++#define WINHTTP_QUERY_ACCEPT_LANGUAGE              27
++#define WINHTTP_QUERY_AUTHORIZATION                28
++#define WINHTTP_QUERY_CONTENT_ENCODING             29
++#define WINHTTP_QUERY_FORWARDED                    30
++#define WINHTTP_QUERY_FROM                         31
++#define WINHTTP_QUERY_IF_MODIFIED_SINCE            32
++#define WINHTTP_QUERY_LOCATION                     33
++#define WINHTTP_QUERY_ORIG_URI                     34
++#define WINHTTP_QUERY_REFERER                      35
++#define WINHTTP_QUERY_RETRY_AFTER                  36
++#define WINHTTP_QUERY_SERVER                       37
++#define WINHTTP_QUERY_TITLE                        38
++#define WINHTTP_QUERY_USER_AGENT                   39
++#define WINHTTP_QUERY_WWW_AUTHENTICATE             40
++#define WINHTTP_QUERY_PROXY_AUTHENTICATE           41
++#define WINHTTP_QUERY_ACCEPT_RANGES                42
++#define WINHTTP_QUERY_SET_COOKIE                   43
++#define WINHTTP_QUERY_COOKIE                       44
++#define WINHTTP_QUERY_REQUEST_METHOD               45
++#define WINHTTP_QUERY_REFRESH                      46
++#define WINHTTP_QUERY_CONTENT_DISPOSITION          47
++#define WINHTTP_QUERY_AGE                          48
++#define WINHTTP_QUERY_CACHE_CONTROL                49
++#define WINHTTP_QUERY_CONTENT_BASE                 50
++#define WINHTTP_QUERY_CONTENT_LOCATION             51
++#define WINHTTP_QUERY_CONTENT_MD5                  52
++#define WINHTTP_QUERY_CONTENT_RANGE                53
++#define WINHTTP_QUERY_ETAG                         54
++#define WINHTTP_QUERY_HOST                         55
++#define WINHTTP_QUERY_IF_MATCH                     56
++#define WINHTTP_QUERY_IF_NONE_MATCH                57
++#define WINHTTP_QUERY_IF_RANGE                     58
++#define WINHTTP_QUERY_IF_UNMODIFIED_SINCE          59
++#define WINHTTP_QUERY_MAX_FORWARDS                 60
++#define WINHTTP_QUERY_PROXY_AUTHORIZATION          61
++#define WINHTTP_QUERY_RANGE                        62
++#define WINHTTP_QUERY_TRANSFER_ENCODING            63
++#define WINHTTP_QUERY_UPGRADE                      64
++#define WINHTTP_QUERY_VARY                         65
++#define WINHTTP_QUERY_VIA                          66
++#define WINHTTP_QUERY_WARNING                      67
++#define WINHTTP_QUERY_EXPECT                       68
++#define WINHTTP_QUERY_PROXY_CONNECTION             69
++#define WINHTTP_QUERY_UNLESS_MODIFIED_SINCE        70
++#define WINHTTP_QUERY_PROXY_SUPPORT                75
++#define WINHTTP_QUERY_AUTHENTICATION_INFO          76
++#define WINHTTP_QUERY_PASSPORT_URLS                77
++#define WINHTTP_QUERY_PASSPORT_CONFIG              78
++#define WINHTTP_QUERY_MAX                          78
++#define WINHTTP_QUERY_CUSTOM                       65535
++#define WINHTTP_QUERY_FLAG_REQUEST_HEADERS         0x80000000
++#define WINHTTP_QUERY_FLAG_SYSTEMTIME              0x40000000
++#define WINHTTP_QUERY_FLAG_NUMBER                  0x20000000
++#define WINHTTP_QUERY_FLAG_NUMBER64                0x08000000
++
++/* Callback options */
++#define WINHTTP_CALLBACK_STATUS_RESOLVING_NAME          0x00000001
++#define WINHTTP_CALLBACK_STATUS_NAME_RESOLVED           0x00000002
++#define WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER    0x00000004
++#define WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER     0x00000008
++#define WINHTTP_CALLBACK_STATUS_SENDING_REQUEST         0x00000010
++#define WINHTTP_CALLBACK_STATUS_REQUEST_SENT            0x00000020
++#define WINHTTP_CALLBACK_STATUS_RECEIVING_RESPONSE      0x00000040
++#define WINHTTP_CALLBACK_STATUS_RESPONSE_RECEIVED       0x00000080
++#define WINHTTP_CALLBACK_STATUS_CLOSING_CONNECTION      0x00000100
++#define WINHTTP_CALLBACK_STATUS_CONNECTION_CLOSED       0x00000200
++#define WINHTTP_CALLBACK_STATUS_HANDLE_CREATED          0x00000400
++#define WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING          0x00000800
++#define WINHTTP_CALLBACK_STATUS_DETECTING_PROXY         0x00001000
++#define WINHTTP_CALLBACK_STATUS_REDIRECT                0x00004000
++#define WINHTTP_CALLBACK_STATUS_INTERMEDIATE_RESPONSE   0x00008000
++#define WINHTTP_CALLBACK_STATUS_SECURE_FAILURE          0x00010000
++#define WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE       0x00020000
++#define WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE          0x00040000
++#define WINHTTP_CALLBACK_STATUS_READ_COMPLETE           0x00080000
++#define WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE          0x00100000
++#define WINHTTP_CALLBACK_STATUS_REQUEST_ERROR           0x00200000
++#define WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE    0x00400000
++#define WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE 0x01000000
++#define WINHTTP_CALLBACK_STATUS_CLOSE_COMPLETE          0x02000000
++#define WINHTTP_CALLBACK_STATUS_SHUTDOWN_COMPLETE       0x04000000
++#define WINHTTP_CALLBACK_STATUS_GETPROXYSETTINGS_COMPLETE 0x08000000
++#define WINHTTP_CALLBACK_STATUS_SETTINGS_WRITE_COMPLETE 0x10000000
++#define WINHTTP_CALLBACK_STATUS_SETTINGS_READ_COMPLETE  0x20000000
++
++#define WINHTTP_CALLBACK_FLAG_RESOLVE_NAME              (WINHTTP_CALLBACK_STATUS_RESOLVING_NAME | WINHTTP_CALLBACK_STATUS_NAME_RESOLVED)
++#define WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER         (WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER | WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER)
++#define WINHTTP_CALLBACK_FLAG_SEND_REQUEST              (WINHTTP_CALLBACK_STATUS_SENDING_REQUEST | WINHTTP_CALLBACK_STATUS_REQUEST_SENT)
++#define WINHTTP_CALLBACK_FLAG_RECEIVE_RESPONSE          (WINHTTP_CALLBACK_STATUS_RECEIVING_RESPONSE | WINHTTP_CALLBACK_STATUS_RESPONSE_RECEIVED)
++#define WINHTTP_CALLBACK_FLAG_CLOSE_CONNECTION          (WINHTTP_CALLBACK_STATUS_CLOSING_CONNECTION | WINHTTP_CALLBACK_STATUS_CONNECTION_CLOSED)
++#define WINHTTP_CALLBACK_FLAG_HANDLES                   (WINHTTP_CALLBACK_STATUS_HANDLE_CREATED | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING)
++#define WINHTTP_CALLBACK_FLAG_DETECTING_PROXY           WINHTTP_CALLBACK_STATUS_DETECTING_PROXY
++#define WINHTTP_CALLBACK_FLAG_REDIRECT                  WINHTTP_CALLBACK_STATUS_REDIRECT
++#define WINHTTP_CALLBACK_FLAG_INTERMEDIATE_RESPONSE     WINHTTP_CALLBACK_STATUS_INTERMEDIATE_RESPONSE
++#define WINHTTP_CALLBACK_FLAG_SECURE_FAILURE            WINHTTP_CALLBACK_STATUS_SECURE_FAILURE
++#define WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE      WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
++#define WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE         WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
++#define WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE            WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
++#define WINHTTP_CALLBACK_FLAG_READ_COMPLETE             WINHTTP_CALLBACK_STATUS_READ_COMPLETE
++#define WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE            WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
++#define WINHTTP_CALLBACK_FLAG_REQUEST_ERROR             WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
++#define WINHTTP_CALLBACK_FLAG_GETPROXYFORURL_COMPLETE   WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE
++#define WINHTTP_CALLBACK_FLAG_GETPROXYSETTINGS_COMPLETE WINHTTP_CALLBACK_STATUS_GETPROXYSETTINGS_COMPLETE
++
++#define WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS           (WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE \
++                                                        | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE | WINHTTP_CALLBACK_STATUS_READ_COMPLETE          \
++                                                        | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR \
++                                                        | WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE \
++                                                        | WINHTTP_CALLBACK_STATUS_GETPROXYSETTINGS_COMPLETE)
++
++#define WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS         0xffffffff
++#define WINHTTP_INVALID_STATUS_CALLBACK                 ((WINHTTP_STATUS_CALLBACK)(-1))
++
++#define API_RECEIVE_RESPONSE          (1)
++#define API_QUERY_DATA_AVAILABLE      (2)
++#define API_READ_DATA                 (3)
++#define API_WRITE_DATA                (4)
++#define API_SEND_REQUEST              (5)
++#define API_GET_PROXY_FOR_URL         (6)
++
++#define WINHTTP_HANDLE_TYPE_SESSION                  1
++#define WINHTTP_HANDLE_TYPE_CONNECT                  2
++#define WINHTTP_HANDLE_TYPE_REQUEST                  3
++#define WINHTTP_HANDLE_TYPE_PROXY_RESOLVER           4
++#define WINHTTP_HANDLE_TYPE_WEBSOCKET                5
++#define WINHTTP_HANDLE_TYPE_PROTOCOL                 6
++
++#define WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED         0x00000001
++#define WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT            0x00000002
++#define WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED            0x00000004
++#define WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA              0x00000008
++#define WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID         0x00000010
++#define WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID       0x00000020
++#define WINHTTP_CALLBACK_STATUS_FLAG_CERT_WRONG_USAGE        0x00000040
++#define WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR  0x80000000
++
++#define WINHTTP_FLAG_SECURE_PROTOCOL_SSL2   0x00000008
++#define WINHTTP_FLAG_SECURE_PROTOCOL_SSL3   0x00000020
++#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1   0x00000080
++#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_1 0x00000200
++#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
++#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
++#define WINHTTP_FLAG_SECURE_PROTOCOL_ALL    (WINHTTP_FLAG_SECURE_PROTOCOL_SSL2 |\
++                                             WINHTTP_FLAG_SECURE_PROTOCOL_SSL3 |\
++                                             WINHTTP_FLAG_SECURE_PROTOCOL_TLS1)
++
++#define WINHTTP_AUTH_SCHEME_BASIC      0x00000001
++#define WINHTTP_AUTH_SCHEME_NTLM       0x00000002
++#define WINHTTP_AUTH_SCHEME_PASSPORT   0x00000004
++#define WINHTTP_AUTH_SCHEME_DIGEST     0x00000008
++#define WINHTTP_AUTH_SCHEME_NEGOTIATE  0x00000010
++
++#define WINHTTP_AUTH_TARGET_SERVER     0x00000000
++#define WINHTTP_AUTH_TARGET_PROXY      0x00000001
++
++#define WINHTTP_TIME_FORMAT_BUFSIZE    62
++
++typedef struct
++{
++    DWORD   dwStructSize;
++    LPWSTR  lpszScheme;
++    DWORD   dwSchemeLength;
++    INTERNET_SCHEME nScheme;
++    LPWSTR  lpszHostName;
++    DWORD   dwHostNameLength;
++    INTERNET_PORT nPort;
++    LPWSTR  lpszUserName;
++    DWORD   dwUserNameLength;
++    LPWSTR  lpszPassword;
++    DWORD   dwPasswordLength;
++    LPWSTR  lpszUrlPath;
++    DWORD   dwUrlPathLength;
++    LPWSTR  lpszExtraInfo;
++    DWORD   dwExtraInfoLength;
++} URL_COMPONENTS, *LPURL_COMPONENTS;
++typedef URL_COMPONENTS URL_COMPONENTSW;
++typedef LPURL_COMPONENTS LPURL_COMPONENTSW;
++
++typedef struct
++{
++    DWORD_PTR dwResult;
++    DWORD dwError;
++} WINHTTP_ASYNC_RESULT, *LPWINHTTP_ASYNC_RESULT;
++
++typedef struct
++{
++    FILETIME ftExpiry;
++    FILETIME ftStart;
++    LPWSTR lpszSubjectInfo;
++    LPWSTR lpszIssuerInfo;
++    LPWSTR lpszProtocolName;
++    LPWSTR lpszSignatureAlgName;
++    LPWSTR lpszEncryptionAlgName;
++    DWORD dwKeySize;
++} WINHTTP_CERTIFICATE_INFO;
++
++typedef struct
++{
++    DWORD dwAccessType;
++    LPWSTR lpszProxy;
++    LPWSTR lpszProxyBypass;
++} WINHTTP_PROXY_INFO, *LPWINHTTP_PROXY_INFO;
++typedef WINHTTP_PROXY_INFO WINHTTP_PROXY_INFOW;
++typedef LPWINHTTP_PROXY_INFO LPWINHTTP_PROXY_INFOW;
++
++typedef struct
++{
++    WINBOOL   fAutoDetect;
++    LPWSTR lpszAutoConfigUrl;
++    LPWSTR lpszProxy;
++    LPWSTR lpszProxyBypass;
++} WINHTTP_CURRENT_USER_IE_PROXY_CONFIG;
++
++typedef VOID (CALLBACK *WINHTTP_STATUS_CALLBACK)(HINTERNET,DWORD_PTR,DWORD,LPVOID,DWORD);
++typedef WINHTTP_STATUS_CALLBACK * LPWINHTTP_STATUS_CALLBACK;
++
++#define WINHTTP_AUTO_DETECT_TYPE_DHCP   0x00000001
++#define WINHTTP_AUTO_DETECT_TYPE_DNS_A  0x00000002
++
++#define WINHTTP_AUTOPROXY_AUTO_DETECT           0x00000001
++#define WINHTTP_AUTOPROXY_CONFIG_URL            0x00000002
++#define WINHTTP_AUTOPROXY_HOST_KEEPCASE         0x00000004
++#define WINHTTP_AUTOPROXY_HOST_LOWERCASE        0x00000008
++#define WINHTTP_AUTOPROXY_ALLOW_AUTOCONFIG      0x00000100
++#define WINHTTP_AUTOPROXY_ALLOW_STATIC          0x00000200
++#define WINHTTP_AUTOPROXY_ALLOW_CM              0x00000400
++#define WINHTTP_AUTOPROXY_RUN_INPROCESS         0x00010000
++#define WINHTTP_AUTOPROXY_RUN_OUTPROCESS_ONLY   0x00020000
++#define WINHTTP_AUTOPROXY_NO_DIRECTACCESS       0x00040000
++#define WINHTTP_AUTOPROXY_NO_CACHE_CLIENT       0x00080000
++#define WINHTTP_AUTOPROXY_NO_CACHE_SVC          0x00100000
++#define WINHTTP_AUTOPROXY_SORT_RESULTS          0x00400000
++
++typedef struct
++{
++    DWORD dwFlags;
++    DWORD dwAutoDetectFlags;
++    LPCWSTR lpszAutoConfigUrl;
++    LPVOID lpvReserved;
++    DWORD dwReserved;
++    WINBOOL fAutoLogonIfChallenged;
++} WINHTTP_AUTOPROXY_OPTIONS;
++
++typedef struct _WINHTTP_PROXY_RESULT_ENTRY
++{
++    WINBOOL         fProxy;
++    WINBOOL         fBypass;
++    INTERNET_SCHEME ProxyScheme;
++    PWSTR           pwszProxy;
++    INTERNET_PORT   ProxyPort;
++} WINHTTP_PROXY_RESULT_ENTRY;
++
++typedef struct _WINHTTP_PROXY_RESULT
++{
++    DWORD cEntries;
++    WINHTTP_PROXY_RESULT_ENTRY *pEntries;
++} WINHTTP_PROXY_RESULT;
++
++typedef struct _WINHTTP_PROXY_RESULT_EX
++{
++    DWORD cEntries;
++    WINHTTP_PROXY_RESULT_ENTRY *pEntries;
++    HANDLE hProxyDetectionHandle;
++    DWORD dwProxyInterfaceAffinity;
++} WINHTTP_PROXY_RESULT_EX;
++
++#define NETWORKING_KEY_BUFSIZE 128
++
++typedef struct _WinHttpProxyNetworkKey
++{
++    unsigned char pbBuffer[NETWORKING_KEY_BUFSIZE];
++} WINHTTP_PROXY_NETWORKING_KEY, *PWINHTTP_PROXY_NETWORKING_KEY;
++
++typedef struct _WINHTTP_PROXY_SETTINGS
++{
++    DWORD dwStructSize;
++    DWORD dwFlags;
++    DWORD dwCurrentSettingsVersion;
++    PWSTR pwszConnectionName;
++    PWSTR pwszProxy;
++    PWSTR pwszProxyBypass;
++    PWSTR pwszAutoconfigUrl;
++    PWSTR pwszAutoconfigSecondaryUrl;
++    DWORD dwAutoDiscoveryFlags;
++    PWSTR pwszLastKnownGoodAutoConfigUrl;
++    DWORD dwAutoconfigReloadDelayMins;
++    FILETIME ftLastKnownDetectTime;
++    DWORD dwDetectedInterfaceIpCount;
++    PDWORD pdwDetectedInterfaceIp;
++    DWORD cNetworkKeys;
++    PWINHTTP_PROXY_NETWORKING_KEY pNetworkKeys;
++} WINHTTP_PROXY_SETTINGS, *PWINHTTP_PROXY_SETTINGS;
++
++typedef struct
++{
++    DWORD dwMajorVersion;
++    DWORD dwMinorVersion;
++} HTTP_VERSION_INFO, *LPHTTP_VERSION_INFO;
++
++#ifdef _WS2DEF_
++typedef struct
++{
++    DWORD cbSize;
++    SOCKADDR_STORAGE LocalAddress;
++    SOCKADDR_STORAGE RemoteAddress;
++} WINHTTP_CONNECTION_INFO;
++#endif
++
++typedef enum _WINHTTP_REQUEST_TIME_ENTRY
++{
++    WinHttpProxyDetectionStart = 0,
++    WinHttpProxyDetectionEnd,
++    WinHttpConnectionAcquireStart,
++    WinHttpConnectionAcquireWaitEnd,
++    WinHttpConnectionAcquireEnd,
++    WinHttpNameResolutionStart,
++    WinHttpNameResolutionEnd,
++    WinHttpConnectionEstablishmentStart,
++    WinHttpConnectionEstablishmentEnd,
++    WinHttpTlsHandshakeClientLeg1Start,
++    WinHttpTlsHandshakeClientLeg1End,
++    WinHttpTlsHandshakeClientLeg2Start,
++    WinHttpTlsHandshakeClientLeg2End,
++    WinHttpTlsHandshakeClientLeg3Start,
++    WinHttpTlsHandshakeClientLeg3End,
++    WinHttpStreamWaitStart,
++    WinHttpStreamWaitEnd,
++    WinHttpSendRequestStart,
++    WinHttpSendRequestHeadersCompressionStart,
++    WinHttpSendRequestHeadersCompressionEnd,
++    WinHttpSendRequestHeadersEnd,
++    WinHttpSendRequestEnd,
++    WinHttpReceiveResponseStart,
++    WinHttpReceiveResponseHeadersDecompressionStart,
++    WinHttpReceiveResponseHeadersDecompressionEnd,
++    WinHttpReceiveResponseHeadersEnd,
++    WinHttpReceiveResponseBodyDecompressionDelta,
++    WinHttpReceiveResponseEnd,
++    WinHttpProxyTunnelStart,
++    WinHttpProxyTunnelEnd,
++    WinHttpProxyTlsHandshakeClientLeg1Start,
++    WinHttpProxyTlsHandshakeClientLeg1End,
++    WinHttpProxyTlsHandshakeClientLeg2Start,
++    WinHttpProxyTlsHandshakeClientLeg2End,
++    WinHttpProxyTlsHandshakeClientLeg3Start,
++    WinHttpProxyTlsHandshakeClientLeg3End,
++    WinHttpRequestTimeLast,
++    WinHttpRequestTimeMax = 64
++} WINHTTP_REQUEST_TIME_ENTRY;
++
++typedef struct _WINHTTP_REQUEST_TIMES
++{
++    ULONG cTimes;
++    ULONGLONG rgullTimes[WinHttpRequestTimeMax];
++} WINHTTP_REQUEST_TIMES, *PWINHTTP_REQUEST_TIMES;
++
++typedef enum _WINHTTP_REQUEST_STAT_ENTRY
++{
++    WinHttpConnectFailureCount = 0,
++    WinHttpProxyFailureCount,
++    WinHttpTlsHandshakeClientLeg1Size,
++    WinHttpTlsHandshakeServerLeg1Size,
++    WinHttpTlsHandshakeClientLeg2Size,
++    WinHttpTlsHandshakeServerLeg2Size,
++    WinHttpRequestHeadersSize,
++    WinHttpRequestHeadersCompressedSize,
++    WinHttpResponseHeadersSize,
++    WinHttpResponseHeadersCompressedSize,
++    WinHttpResponseBodySize,
++    WinHttpResponseBodyCompressedSize,
++    WinHttpProxyTlsHandshakeClientLeg1Size,
++    WinHttpProxyTlsHandshakeServerLeg1Size,
++    WinHttpProxyTlsHandshakeClientLeg2Size,
++    WinHttpProxyTlsHandshakeServerLeg2Size,
++    WinHttpRequestStatLast,
++    WinHttpRequestStatMax = 32
++} WINHTTP_REQUEST_STAT_ENTRY;
++
++#define WINHTTP_REQUEST_STAT_FLAG_TCP_FAST_OPEN                 0x00000001
++#define WINHTTP_REQUEST_STAT_FLAG_TLS_SESSION_RESUMPTION        0x00000002
++#define WINHTTP_REQUEST_STAT_FLAG_TLS_FALSE_START               0x00000004
++#define WINHTTP_REQUEST_STAT_FLAG_PROXY_TLS_SESSION_RESUMPTION  0x00000008
++#define WINHTTP_REQUEST_STAT_FLAG_PROXY_TLS_FALSE_START         0x00000010
++#define WINHTTP_REQUEST_STAT_FLAG_FIRST_REQUEST                 0x00000020
++
++typedef struct _WINHTTP_REQUEST_STATS
++{
++    ULONGLONG ullFlags;
++    ULONG ulIndex;
++    ULONG cStats;
++    ULONGLONG rgullStats[WinHttpRequestStatMax];
++} WINHTTP_REQUEST_STATS, *PWINHTTP_REQUEST_STATS;
++
++typedef enum _WINHTTP_WEB_SOCKET_OPERATION
++{
++    WINHTTP_WEB_SOCKET_SEND_OPERATION     = 0,
++    WINHTTP_WEB_SOCKET_RECEIVE_OPERATION  = 1,
++    WINHTTP_WEB_SOCKET_CLOSE_OPERATION    = 2,
++    WINHTTP_WEB_SOCKET_SHUTDOWN_OPERATION = 3
++} WINHTTP_WEB_SOCKET_OPERATION;
++
++typedef enum _WINHTTP_WEB_SOCKET_BUFFER_TYPE
++{
++    WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE  = 0,
++    WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE = 1,
++    WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE    = 2,
++    WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE   = 3,
++    WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE           = 4
++} WINHTTP_WEB_SOCKET_BUFFER_TYPE;
++
++typedef enum _WINHTTP_WEB_SOCKET_CLOSE_STATUS
++{
++    WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS                = 1000,
++    WINHTTP_WEB_SOCKET_ENDPOINT_TERMINATED_CLOSE_STATUS    = 1001,
++    WINHTTP_WEB_SOCKET_PROTOCOL_ERROR_CLOSE_STATUS         = 1002,
++    WINHTTP_WEB_SOCKET_INVALID_DATA_TYPE_CLOSE_STATUS      = 1003,
++    WINHTTP_WEB_SOCKET_EMPTY_CLOSE_STATUS                  = 1005,
++    WINHTTP_WEB_SOCKET_ABORTED_CLOSE_STATUS                = 1006,
++    WINHTTP_WEB_SOCKET_INVALID_PAYLOAD_CLOSE_STATUS        = 1007,
++    WINHTTP_WEB_SOCKET_POLICY_VIOLATION_CLOSE_STATUS       = 1008,
++    WINHTTP_WEB_SOCKET_MESSAGE_TOO_BIG_CLOSE_STATUS        = 1009,
++    WINHTTP_WEB_SOCKET_UNSUPPORTED_EXTENSIONS_CLOSE_STATUS = 1010,
++    WINHTTP_WEB_SOCKET_SERVER_ERROR_CLOSE_STATUS           = 1011,
++    WINHTTP_WEB_SOCKET_SECURE_HANDSHAKE_ERROR_CLOSE_STATUS = 1015
++} WINHTTP_WEB_SOCKET_CLOSE_STATUS;
++
++typedef struct _WINHTTP_WEB_SOCKET_ASYNC_RESULT
++{
++    WINHTTP_ASYNC_RESULT AsyncResult;
++    WINHTTP_WEB_SOCKET_OPERATION Operation;
++} WINHTTP_WEB_SOCKET_ASYNC_RESULT;
++
++typedef struct _WINHTTP_WEB_SOCKET_STATUS
++{
++    DWORD dwBytesTransferred;
++    WINHTTP_WEB_SOCKET_BUFFER_TYPE eBufferType;
++} WINHTTP_WEB_SOCKET_STATUS;
++
++#define WINHTTP_WEB_SOCKET_MAX_CLOSE_REASON_LENGTH   123
++#define WINHTTP_WEB_SOCKET_MIN_KEEPALIVE_VALUE     15000
++
++#ifdef __SCHANNEL_H__
++
++typedef struct _WINHTTP_SECURITY_INFO
++{
++    SecPkgContext_ConnectionInfo ConnectionInfo;
++    SecPkgContext_CipherInfo CipherInfo;
++} WINHTTP_SECURITY_INFO, *PWINHTTP_SECURITY_INFO;
++
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++WINHTTPAPI WINBOOL     WINAPI WinHttpAddRequestHeaders(HINTERNET,LPCWSTR,DWORD,DWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpDetectAutoProxyConfigUrl(DWORD,LPWSTR*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpCheckPlatform(void);
++WINHTTPAPI WINBOOL     WINAPI WinHttpCloseHandle(HINTERNET);
++WINHTTPAPI HINTERNET   WINAPI WinHttpConnect(HINTERNET,LPCWSTR,INTERNET_PORT,DWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpCrackUrl(LPCWSTR,DWORD,DWORD,LPURL_COMPONENTS);
++WINHTTPAPI DWORD       WINAPI WinHttpCreateProxyResolver(HINTERNET,HINTERNET*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpCreateUrl(LPURL_COMPONENTS,DWORD,LPWSTR,LPDWORD);
++WINHTTPAPI VOID        WINAPI WinHttpFreeProxyResult(WINHTTP_PROXY_RESULT*);
++WINHTTPAPI VOID        WINAPI WinHttpFreeProxyResultEx(WINHTTP_PROXY_RESULT_EX*);
++WINHTTPAPI VOID        WINAPI WinHttpFreeProxySettings(WINHTTP_PROXY_SETTINGS*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpGetDefaultProxyConfiguration(WINHTTP_PROXY_INFO*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpGetIEProxyConfigForCurrentUser(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpGetProxyForUrl(HINTERNET,LPCWSTR,WINHTTP_AUTOPROXY_OPTIONS*,WINHTTP_PROXY_INFO*);
++WINHTTPAPI DWORD       WINAPI WinHttpGetProxyForUrlEx(HINTERNET,PCWSTR,WINHTTP_AUTOPROXY_OPTIONS*,DWORD_PTR);
++WINHTTPAPI DWORD       WINAPI WinHttpGetProxyForUrlEx2(HINTERNET,PCWSTR,WINHTTP_AUTOPROXY_OPTIONS*,DWORD,BYTE*,DWORD_PTR);
++WINHTTPAPI DWORD       WINAPI WinHttpGetProxyResult(HINTERNET,WINHTTP_PROXY_RESULT*);
++WINHTTPAPI DWORD       WINAPI WinHttpGetProxyResultEx(HINTERNET,WINHTTP_PROXY_RESULT_EX*);
++WINHTTPAPI DWORD       WINAPI WinHttpGetProxySettingsVersion(HINTERNET,DWORD*);
++WINHTTPAPI DWORD       WINAPI WinHttpIsHostInProxyBypassList(const WINHTTP_PROXY_INFO*,PCWSTR,INTERNET_SCHEME,INTERNET_PORT,WINBOOL*);
++WINHTTPAPI HINTERNET   WINAPI WinHttpOpen(LPCWSTR,DWORD,LPCWSTR,LPCWSTR,DWORD);
++WINHTTPAPI HINTERNET   WINAPI WinHttpOpenRequest(HINTERNET,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR*,DWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpQueryAuthParams(HINTERNET,DWORD,LPVOID*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpQueryAuthSchemes(HINTERNET,LPDWORD,LPDWORD,LPDWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpQueryDataAvailable(HINTERNET,LPDWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpQueryHeaders(HINTERNET,DWORD,LPCWSTR,LPVOID,LPDWORD,LPDWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpQueryOption(HINTERNET,DWORD,LPVOID,LPDWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpReadData(HINTERNET,LPVOID,DWORD,LPDWORD);
++WINHTTPAPI DWORD       WINAPI WinHttpReadProxySettings(HINTERNET,PCWSTR,WINBOOL,WINBOOL,DWORD*,WINBOOL*,WINHTTP_PROXY_SETTINGS*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpReceiveResponse(HINTERNET,LPVOID);
++WINHTTPAPI DWORD       WINAPI WinHttpResetAutoProxy(HINTERNET,DWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpSendRequest(HINTERNET,LPCWSTR,DWORD,LPVOID,DWORD,DWORD,DWORD_PTR);
++WINHTTPAPI WINBOOL     WINAPI WinHttpSetDefaultProxyConfiguration(WINHTTP_PROXY_INFO*);
++WINHTTPAPI WINBOOL     WINAPI WinHttpSetCredentials(HINTERNET,DWORD,DWORD,LPCWSTR,LPCWSTR,LPVOID);
++WINHTTPAPI WINBOOL     WINAPI WinHttpSetOption(HINTERNET,DWORD,LPVOID,DWORD);
++WINHTTPAPI WINHTTP_STATUS_CALLBACK WINAPI WinHttpSetStatusCallback(HINTERNET,WINHTTP_STATUS_CALLBACK,DWORD,DWORD_PTR);
++WINHTTPAPI WINBOOL     WINAPI WinHttpSetTimeouts(HINTERNET,int,int,int,int);
++WINHTTPAPI WINBOOL     WINAPI WinHttpTimeFromSystemTime(const SYSTEMTIME *,LPWSTR);
++WINHTTPAPI WINBOOL     WINAPI WinHttpTimeToSystemTime(LPCWSTR,SYSTEMTIME*);
++WINHTTPAPI DWORD       WINAPI WinHttpWebSocketClose(HINTERNET,USHORT,void *,DWORD);
++WINHTTPAPI HINTERNET   WINAPI WinHttpWebSocketCompleteUpgrade(HINTERNET,DWORD_PTR);
++WINHTTPAPI DWORD       WINAPI WinHttpWebSocketQueryCloseStatus(HINTERNET,USHORT*,void*,DWORD,DWORD*);
++WINHTTPAPI DWORD       WINAPI WinHttpWebSocketReceive(HINTERNET,void*,DWORD,DWORD*,WINHTTP_WEB_SOCKET_BUFFER_TYPE*);
++WINHTTPAPI DWORD       WINAPI WinHttpWebSocketSend(HINTERNET,WINHTTP_WEB_SOCKET_BUFFER_TYPE,void*,DWORD);
++WINHTTPAPI DWORD       WINAPI WinHttpWebSocketShutdown(HINTERNET,USHORT,void*,DWORD);
++WINHTTPAPI WINBOOL     WINAPI WinHttpWriteData(HINTERNET,LPCVOID,DWORD,LPDWORD);
++WINHTTPAPI DWORD       WINAPI WinHttpWriteProxySettings(HINTERNET,WINBOOL,WINHTTP_PROXY_SETTINGS*);
++
++#ifdef __cplusplus
++}
++#endif
++
++#pragma pack(pop)
++
++#endif  /* __WINE_WINHTTP_H */
+diff --git a/legacy-compat/lib/msi.def b/legacy-compat/lib/msi.def
+new file mode 100644
+index 0000000..32b8595
+--- /dev/null
++++ b/legacy-compat/lib/msi.def
+@@ -0,0 +1,288 @@
++;
++; Definition file of msi.dll
++; Automatic generated by gendef
++; written by Kai Tietz 2008
++;
++LIBRARY "msi.dll"
++EXPORTS
++MsiAdvertiseProductA@16
++MsiAdvertiseProductW@16
++MsiCloseAllHandles@0
++MsiCloseHandle@4
++MsiCollectUserInfoA@4
++MsiCollectUserInfoW@4
++MsiConfigureFeatureA@12
++MsiConfigureFeatureFromDescriptorA@8
++MsiConfigureFeatureFromDescriptorW@8
++MsiConfigureFeatureW@12
++MsiConfigureProductA@12
++MsiConfigureProductW@12
++MsiCreateRecord@4
++MsiDatabaseApplyTransformA@12
++MsiDatabaseApplyTransformW@12
++MsiDatabaseCommit@4
++MsiDatabaseExportA@16
++MsiDatabaseExportW@16
++MsiDatabaseGenerateTransformA@20
++MsiDatabaseGenerateTransformW@20
++MsiDatabaseGetPrimaryKeysA@12
++MsiDatabaseGetPrimaryKeysW@12
++MsiDatabaseImportA@12
++MsiDatabaseImportW@12
++MsiDatabaseMergeA@12
++MsiDatabaseMergeW@12
++MsiDatabaseOpenViewA@12
++MsiDatabaseOpenViewW@12
++MsiDoActionA@8
++MsiDoActionW@8
++MsiEnableUIPreview@8
++MsiEnumClientsA@12
++MsiEnumClientsW@12
++MsiEnumComponentQualifiersA@24
++MsiEnumComponentQualifiersW@24
++MsiEnumComponentsA@8
++MsiEnumComponentsW@8
++MsiEnumFeaturesA@16
++MsiEnumFeaturesW@16
++MsiEnumProductsA@8
++MsiEnumProductsW@8
++MsiEvaluateConditionA@8
++MsiEvaluateConditionW@8
++MsiGetLastErrorRecord@0
++MsiGetActiveDatabase@4
++MsiGetComponentStateA@16
++MsiGetComponentStateW@16
++MsiGetDatabaseState@4
++MsiGetFeatureCostA@20
++MsiGetFeatureCostW@20
++MsiGetFeatureInfoA@28
++MsiGetFeatureInfoW@28
++MsiGetFeatureStateA@16
++MsiGetFeatureStateW@16
++MsiGetFeatureUsageA@16
++MsiGetFeatureUsageW@16
++MsiGetFeatureValidStatesA@12
++MsiGetFeatureValidStatesW@12
++MsiGetLanguage@4
++MsiGetMode@8
++MsiGetProductCodeA@8
++MsiGetProductCodeW@8
++MsiGetProductInfoA@16
++MsiGetProductInfoFromScriptA@32
++MsiGetProductInfoFromScriptW@32
++MsiGetProductInfoW@16
++MsiGetProductPropertyA@16
++MsiGetProductPropertyW@16
++MsiGetPropertyA@16
++MsiGetPropertyW@16
++MsiGetSourcePathA@16
++MsiGetSourcePathW@16
++MsiGetSummaryInformationA@16
++MsiGetSummaryInformationW@16
++MsiGetTargetPathA@16
++MsiGetTargetPathW@16
++MsiGetUserInfoA@28
++MsiGetUserInfoW@28
++MsiInstallMissingComponentA@12
++MsiInstallMissingComponentW@12
++MsiInstallMissingFileA@8
++MsiInstallMissingFileW@8
++MsiInstallProductA@8
++MsiInstallProductW@8
++MsiLocateComponentA@12
++MsiLocateComponentW@12
++MsiOpenDatabaseA@12
++MsiOpenDatabaseW@12
++MsiOpenPackageA@8
++MsiOpenPackageW@8
++MsiOpenProductA@8
++MsiOpenProductW@8
++MsiPreviewBillboardA@12
++MsiPreviewBillboardW@12
++MsiPreviewDialogA@8
++MsiPreviewDialogW@8
++MsiProcessAdvertiseScriptA@20
++MsiProcessAdvertiseScriptW@20
++MsiProcessMessage@12
++MsiProvideComponentA@24
++MsiProvideComponentFromDescriptorA@16
++MsiProvideComponentFromDescriptorW@16
++MsiProvideComponentW@24
++MsiProvideQualifiedComponentA@20
++MsiProvideQualifiedComponentW@20
++MsiQueryFeatureStateA@8
++MsiQueryFeatureStateW@8
++MsiQueryProductStateA@4
++MsiQueryProductStateW@4
++MsiRecordDataSize@8
++MsiRecordGetFieldCount@4
++MsiRecordGetInteger@8
++MsiRecordGetStringA@16
++MsiRecordGetStringW@16
++MsiRecordIsNull@8
++MsiRecordReadStream@16
++MsiRecordSetInteger@12
++MsiRecordSetStreamA@12
++MsiRecordSetStreamW@12
++MsiRecordSetStringA@12
++MsiRecordSetStringW@12
++MsiReinstallFeatureA@12
++MsiReinstallFeatureFromDescriptorA@8
++MsiReinstallFeatureFromDescriptorW@8
++MsiReinstallFeatureW@12
++MsiReinstallProductA@8
++MsiReinstallProductW@8
++MsiSequenceA@12
++MsiSequenceW@12
++MsiSetComponentStateA@12
++MsiSetComponentStateW@12
++MsiSetExternalUIA@12
++MsiSetExternalUIW@12
++MsiSetFeatureStateA@12
++MsiSetFeatureStateW@12
++MsiSetInstallLevel@8
++MsiSetInternalUI@8
++MsiVerifyDiskSpace@4
++MsiSetMode@12
++MsiSetPropertyA@12
++MsiSetPropertyW@12
++MsiSetTargetPathA@12
++MsiSetTargetPathW@12
++MsiSummaryInfoGetPropertyA@28
++MsiSummaryInfoGetPropertyCount@8
++MsiSummaryInfoGetPropertyW@28
++MsiSummaryInfoPersist@4
++MsiSummaryInfoSetPropertyA@24
++MsiSummaryInfoSetPropertyW@24
++MsiUseFeatureA@8
++MsiUseFeatureW@8
++MsiVerifyPackageA@4
++MsiVerifyPackageW@4
++MsiViewClose@4
++MsiViewExecute@8
++MsiViewFetch@8
++MsiViewGetErrorA@12
++MsiViewGetErrorW@12
++MsiViewModify@12
++MsiDatabaseIsTablePersistentA@8
++MsiDatabaseIsTablePersistentW@8
++MsiViewGetColumnInfo@12
++MsiRecordClearData@4
++MsiEnableLogA@12
++MsiEnableLogW@12
++MsiFormatRecordA@16
++MsiFormatRecordW@16
++MsiGetComponentPathA@16
++MsiGetComponentPathW@16
++MsiApplyPatchA@16
++MsiApplyPatchW@16
++MsiAdvertiseScriptA@16
++MsiAdvertiseScriptW@16
++MsiGetPatchInfoA@16
++MsiGetPatchInfoW@16
++MsiEnumPatchesA@20
++MsiEnumPatchesW@20
++DllGetVersion@4
++MsiGetProductCodeFromPackageCodeA@8
++MsiGetProductCodeFromPackageCodeW@8
++MsiCreateTransformSummaryInfoA@20
++MsiCreateTransformSummaryInfoW@20
++MsiQueryFeatureStateFromDescriptorA@4
++MsiQueryFeatureStateFromDescriptorW@4
++MsiConfigureProductExA@16
++MsiConfigureProductExW@16
++;MsiInvalidateFeatureCache
++MsiUseFeatureExA@16
++MsiUseFeatureExW@16
++MsiGetFileVersionA@20
++MsiGetFileVersionW@20
++MsiLoadStringA@20
++MsiLoadStringW@20
++MsiMessageBoxA@24
++MsiMessageBoxW@24
++MsiDecomposeDescriptorA@20
++MsiDecomposeDescriptorW@20
++MsiProvideQualifiedComponentExA@32
++MsiProvideQualifiedComponentExW@32
++MsiEnumRelatedProductsA@16
++MsiEnumRelatedProductsW@16
++MsiSetFeatureAttributesA@12
++MsiSetFeatureAttributesW@12
++MsiSourceListClearAllA@12
++MsiSourceListClearAllW@12
++MsiSourceListAddSourceA@16
++MsiSourceListAddSourceW@16
++MsiSourceListForceResolutionA@12
++MsiSourceListForceResolutionW@12
++MsiIsProductElevatedA@8
++MsiIsProductElevatedW@8
++MsiGetShortcutTargetA@16
++MsiGetShortcutTargetW@16
++MsiGetFileHashA@12
++MsiGetFileHashW@12
++MsiEnumComponentCostsA@32
++MsiEnumComponentCostsW@32
++MsiCreateAndVerifyInstallerDirectory@4
++MsiGetFileSignatureInformationA@20
++MsiGetFileSignatureInformationW@20
++MsiProvideAssemblyA@24
++MsiProvideAssemblyW@24
++MsiAdvertiseProductExA@24
++MsiAdvertiseProductExW@24
++MsiNotifySidChangeA@8
++MsiNotifySidChangeW@8
++MsiOpenPackageExA@12
++MsiOpenPackageExW@12
++MsiDeleteUserDataA@12
++MsiDeleteUserDataW@12
++Migrate10CachedPackagesA@16
++Migrate10CachedPackagesW@16
++MsiRemovePatchesA@16
++MsiRemovePatchesW@16
++MsiApplyMultiplePatchesA@12
++MsiApplyMultiplePatchesW@12
++MsiExtractPatchXMLDataA@16
++MsiExtractPatchXMLDataW@16
++MsiGetPatchInfoExA@28
++MsiGetPatchInfoExW@28
++MsiEnumProductsExA@32
++MsiEnumProductsExW@32
++MsiGetProductInfoExA@24
++MsiGetProductInfoExW@24
++MsiQueryComponentStateA@20
++MsiQueryComponentStateW@20
++MsiQueryFeatureStateExA@20
++MsiQueryFeatureStateExW@20
++MsiDeterminePatchSequenceA@20
++MsiDeterminePatchSequenceW@20
++MsiSourceListAddSourceExA@24
++MsiSourceListAddSourceExW@24
++MsiSourceListClearSourceA@20
++MsiSourceListClearSourceW@20
++MsiSourceListClearAllExA@16
++MsiSourceListClearAllExW@16
++MsiSourceListForceResolutionExA@16
++MsiSourceListForceResolutionExW@16
++MsiSourceListEnumSourcesA@28
++MsiSourceListEnumSourcesW@28
++MsiSourceListGetInfoA@28
++MsiSourceListGetInfoW@28
++MsiSourceListSetInfoA@24
++MsiSourceListSetInfoW@24
++MsiEnumPatchesExA@40
++MsiEnumPatchesExW@40
++MsiSourceListEnumMediaDisksA@40
++MsiSourceListEnumMediaDisksW@40
++MsiSourceListAddMediaDiskA@28
++MsiSourceListAddMediaDiskW@28
++MsiSourceListClearMediaDiskA@20
++MsiSourceListClearMediaDiskW@20
++MsiDetermineApplicablePatchesA@12
++MsiDetermineApplicablePatchesW@12
++MsiMessageBoxExA@28
++MsiMessageBoxExW@28
++MsiSetExternalUIRecord@16
++;DllCanUnloadNow
++;DllGetClassObject@12
++;DllRegisterServer
++;DllUnregisterServer
+diff --git a/legacy-compat/lib/winhttp.def b/legacy-compat/lib/winhttp.def
+new file mode 100644
+index 0000000..720e4ba
+--- /dev/null
++++ b/legacy-compat/lib/winhttp.def
+@@ -0,0 +1,76 @@
++;
++; Definition file of WINHTTP.dll
++; Automatic generated by gendef
++; written by Kai Tietz 2008
++;
++LIBRARY "WINHTTP.dll"
++EXPORTS
++WinHttpPacJsWorkerMain@8
++DllCanUnloadNow@0
++DllGetClassObject@12
++Private1@20
++SvchostPushServiceGlobals@4
++WinHttpAddRequestHeaders@16
++WinHttpAddRequestHeadersEx@32
++WinHttpAutoProxySvcMain@8
++WinHttpCheckPlatform@0
++WinHttpCloseHandle@4
++WinHttpConnect@16
++WinHttpConnectionDeletePolicyEntries@8
++WinHttpConnectionDeleteProxyInfo@8
++WinHttpConnectionFreeNameList@4
++WinHttpConnectionFreeProxyInfo@4
++WinHttpConnectionFreeProxyList@4
++WinHttpConnectionGetNameList@4
++WinHttpConnectionGetProxyInfo@12
++WinHttpConnectionGetProxyList@8
++WinHttpConnectionSetPolicyEntries@12
++WinHttpConnectionSetProxyInfo@12
++WinHttpConnectionUpdateIfIndexTable@8
++WinHttpCrackUrl@16
++WinHttpCreateProxyResolver@8
++WinHttpCreateUrl@16
++WinHttpDetectAutoProxyConfigUrl@8
++WinHttpFreeProxyResult@4
++WinHttpFreeProxyResultEx@4
++WinHttpFreeProxySettings@4
++WinHttpGetDefaultProxyConfiguration@4
++WinHttpGetIEProxyConfigForCurrentUser@4
++WinHttpGetProxyForUrl@16
++WinHttpGetProxyForUrlEx2@24
++WinHttpGetProxyForUrlEx@16
++WinHttpGetProxyForUrlHvsi@36
++WinHttpGetProxyResult@8
++WinHttpGetProxyResultEx@8
++WinHttpGetProxySettingsVersion@8
++WinHttpGetTunnelSocket@16
++WinHttpOpen@20
++WinHttpOpenRequest@28
++WinHttpProbeConnectivity@24
++WinHttpQueryAuthSchemes@16
++WinHttpQueryDataAvailable@8
++WinHttpQueryHeaders@24
++WinHttpQueryOption@16
++WinHttpReadData@16
++WinHttpReadProxySettings@28
++WinHttpReadProxySettingsHvsi@32
++WinHttpReceiveResponse@8
++WinHttpResetAutoProxy@8
++WinHttpSaveProxyCredentials@16
++WinHttpSendRequest@28
++WinHttpSetCredentials@24
++WinHttpSetDefaultProxyConfiguration@4
++WinHttpSetOption@16
++WinHttpSetProxySettingsPerUser@4
++WinHttpSetStatusCallback@16
++WinHttpSetTimeouts@20
++WinHttpTimeFromSystemTime@8
++WinHttpTimeToSystemTime@8
++WinHttpWebSocketClose@16
++WinHttpWebSocketCompleteUpgrade@8
++WinHttpWebSocketQueryCloseStatus@20
++WinHttpWebSocketReceive@20
++WinHttpWebSocketSend@16
++WinHttpWebSocketShutdown@16
++WinHttpWriteData@16
++WinHttpWriteProxySettings@12
