@@ -1,0 +1,1635 @@
+--- a/base/SConscript
++++ b/base/SConscript
+@@ -201,13 +201,12 @@
+           '/WX',
+       ],
+       CPPDEFINES = [
+-        '_WIN32_WINNT=0x0600',
+-        'WINVER=0x0600',
++        '_WIN32_WINNT=0x0501',
++        'WINVER=0x0501',
+         '_HAS_EXCEPTIONS=0',
+       ],
+       LINKFLAGS = [
+           '/MANIFEST',
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+           '/MACHINE:X86',
+           '/FIXED:No',
+--- a/base/base_drop_target.h
++++ b/base/base_drop_target.h
+@@ -8,6 +8,9 @@
+ #include <atlbase.h>
+ #include <objidl.h>
+ #include <shobjidl.h>
++
++// Legacy SDK fallback for IDropTargetHelper (missing from trimmed PSDK).
++#include <legacy_sdk_compat.h>
+ 
+ #include "base/basictypes.h"
+ 
+--- a/base/gfx/uniscribe.cc
++++ b/base/gfx/uniscribe.cc
+@@ -417,17 +417,7 @@
+   // per http://msdn.microsoft.com/en-us/library/ms776532.aspx . So use a
+   // SCRIPT_CONTROL that is set to all zeros.  Zero as a locale ID means the
+   // neutral locale per http://msdn.microsoft.com/en-us/library/ms776294.aspx .
+-  static SCRIPT_CONTROL input_control = {0, // uDefaultLanguage    :16;
+-                                         0, // fContextDigits      :1;
+-                                         0, // fInvertPreBoundDir  :1;
+-                                         0, // fInvertPostBoundDir :1;
+-                                         0, // fLinkStringBefore   :1;
+-                                         0, // fLinkStringAfter    :1;
+-                                         0, // fNeutralOverride    :1;
+-                                         0, // fNumericOverride    :1;
+-                                         0, // fLegacyBidiClass    :1;
+-                                         0, // fMergeNeutralItems  :1;
+-                                         0};// fReserved           :7;
++  static SCRIPT_CONTROL input_control = {0};
+   // Calling ScriptApplyDigitSubstitution( NULL, &input_control, &input_state)
+   // here would be appropriate if we wanted to set the language ID, and get
+   // local digit substitution behavior.  For now, don't do it.
+--- a/base/process_util_win.cc
++++ b/base/process_util_win.cc
+@@ -11,6 +11,7 @@
+ #include "base/histogram.h"
+ #include "base/logging.h"
+ #include "base/scoped_ptr.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/base/win_util.cc
++++ b/base/win_util.cc
+@@ -10,6 +10,7 @@
+ #include "base/registry.h"
+ #include "base/scoped_handle.h"
+ #include "base/string_util.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace win_util {
+ 
+@@ -328,12 +329,6 @@
+ #endif  // _MSC_VER
+ 
+ #ifndef COPY_FILE_COPY_SYMLINK
+-#error You must install the Windows 2008 or Vista Software Development Kit and \
+-set it as your default include path to build this library. You can grab it by \
+-searching for "download windows sdk 2008" in your favorite web search engine.  \
+-Also make sure you register the SDK with Visual Studio, by selecting \
+-"Integrate Windows SDK with Visual Studio 2005" from the Windows SDK \
+-menu (see Start - All Programs - Microsoft Windows SDK - \
+-Visual Studio Registration).
++// Vista SDK #error disabled by legacy build; compat types supplied by legacy_sdk_compat.h
+ #endif
+ 
+--- a/build/SConscript.main
++++ b/build/SConscript.main
+@@ -161,6 +161,10 @@
+ if env['PLATFORM'] == 'win32':
+ 
+   processors = int(os.environ.get('NUMBER_OF_PROCESSORS', 1))
++
++  # legacy-build: MAXLINELENGTH 16000
++  env.Replace(MAXLINELENGTH = 8000)
++  MAXLINELENGTH = 8000
+   SetOption('num_jobs', processors + 1)
+ 
+   msvs_env = Environment(tools=['msvc', 'mslink', 'msvs'])['ENV']
+@@ -180,7 +184,7 @@
+     CYGWIN_DIR = Dir('#../third_party/cygwin'),
+     CYGWIN_BIN_DIR = '$CYGWIN_DIR/bin',
+ 
+-    PERL = '$CYGWIN_BIN_DIR/perl.exe',
++    PERL = r'C:\gitwin\usr\bin\perl.exe',  # legacy-build: junctioned Git perl
+     PERL_INCLUDE_FLAG = '-I ',
+     PERL_INCLUDE_SUFFIX = '',
+     _PERL_INCLUDE_FLAGS = ('${_concat(PERL_INCLUDE_FLAG, '
+@@ -214,6 +218,7 @@
+ 
+         '/wd4503',
+         '/wd4819',
++        '/wd4005',
+     ],
+ 
+     CPPDEFINES = [
+@@ -225,8 +230,10 @@
+         '_DEBUG',
+ 
+         '_CRT_RAND_S',
+-        ('_WIN32_WINNT', '0x0600'),
+-        ('WINVER', '0x0600'),
++        ('_WIN32_WINNT', '0x0501'),
++        ('WINVER', '0x0501'),
++        ('_WIN32_IE', '0x0600'),
++        ('NTDDI_VERSION', '0x05010000'),
+         'WIN32',
+         '_WINDOWS',
+         ('_HAS_EXCEPTIONS', 0),
+@@ -239,8 +246,6 @@
+     ],
+ 
+     CPPPATH = [
+-        '$PLATFORMSDK_VISTA/files/Include',
+-        '$PLATFORMSDK_VISTA/files/VC/INCLUDE',
+         '$VISUAL_STUDIO/VC/atlmfc/include',
+     ],
+ 
+@@ -275,8 +280,6 @@
+ 
+   env.Append(
+     LIBPATH = [
+-        '$PLATFORMSDK_VISTA/files/Lib',
+-        '$PLATFORMSDK_VISTA/files/VC/LIB',
+         '$VISUAL_STUDIO/VC/atlmfc/lib',
+     ],
+   )
+--- a/build/SConscript.v8
++++ b/build/SConscript.v8
+@@ -6,15 +6,27 @@
+ 
+ env = env.Clone()
+ 
+-mksnapshot_exe = File('#/../v8/bin/debug/mksnapshot.exe')
+-v8_exe = File('#/../v8/bin/release/v8.exe')
+-v8_lib = File('#/../v8/bin/debug/v8.lib'),
++# legacy-build: expose MSVC to nested V8 scons. The nested SCons builds its own
++# environment, so hand it the directory that contains cl.exe.
++import os
++_msvc_bin = None
++for _d in os.environ.get('PATH', '').split(os.pathsep):
++  if _d and os.path.isfile(os.path.join(_d, 'cl.exe')):
++    _msvc_bin = _d
++    break
++if not _msvc_bin:
++  raise RuntimeError('cl.exe not found on PATH')
++env['ENV']['PATH'] = _msvc_bin + os.pathsep + env['ENV'].get('PATH', '')
++
++mksnapshot_exe = File('#/../v8/obj/debug/mksnapshot.exe')
++v8_exe = File('#/../v8/shell_g.exe')
++v8_lib = File('#/../v8/v8_g.lib'),
+ 
+ v8_scons_targets = [
+     mksnapshot_exe,
+     v8_exe,
+     v8_lib,
+-    File('#/../v8/bin/debug/snapshot-empty.obj'),
++    File('#/../v8/obj/debug/snapshot-empty.obj'),
+     File('#/../v8/vc80.pdb')
+ ]
+ 
+@@ -22,9 +34,15 @@
+                  [],
+                  'cd ..\\v8 && $PYTHON $SCONS $SCONSFLAGS ${TARGETS[:-1]}',
+                  SCONS='..\\third_party\\scons\\scons.py',
+-                 SCONSFLAGS='-Q --warn=no-deprecated')
++                 SCONSFLAGS='-Q --warn=no-deprecated os=win32 mode=debug snapshot=on sample=shell')
+ env.AlwaysBuild(v8)
+ env.Install('$V8_DIR', v8)
++# legacy-build: Chromium links $V8_DIR/v8.lib but this V8 names its debug
++# library v8_g.lib.
++env.InstallAs('$V8_DIR/v8.lib', File('#/../v8/v8_g.lib'))
++# unit_tests and test_shell link 'v8' by NAME, which SCons resolves
++# as v8.lib in LIBPATH ($LIBS_DIR), so it must exist there too.
++env.InstallAs('$LIBS_DIR/v8.lib', File('#/../v8/v8_g.lib'))
+ 
+ i = env.Install('$TARGET_ROOT', mksnapshot_exe)
+ env.Alias('webkit', i)
+--- a/chrome/SConscript
++++ b/chrome/SConscript
+@@ -124,7 +124,6 @@
+ env_dll.Append(
+     LIBS = [
+         'comctl32.lib',
+-        'dwmapi.lib',
+         'rpcrt4.lib',
+         'shlwapi.lib',
+         'winmm.lib',
+@@ -137,7 +136,6 @@
+         '/DELAYLOAD:"comdlg32.dll"',
+         '/DELAYLOAD:"crypt32.dll"',
+         '/DELAYLOAD:"cryptui.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"imagehlp.dll"',
+         '/DELAYLOAD:"imm32.dll"',
+         '/DELAYLOAD:"oleacc.dll"',
+@@ -180,7 +178,7 @@
+     'plugin/plugin.lib',
+     'renderer/renderer.lib',
+     'third_party/hunspell/hunspell.lib',
+-    'third_party/sqlite/sqlite.lib',
++    '../third_party/sqlite/sqlite.lib',
+     'views/views.lib',
+     '$V8_DIR/v8.lib',
+     '$V8_DIR/snapshot-empty.obj',
+@@ -290,7 +288,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/SUBSYSTEM:WINDOWS',
+@@ -333,7 +330,6 @@
+ install_targets.extend(chrome_exe)
+ env.Requires(chrome_exe[0], ['$TARGET_ROOT/chrome.dll',
+                              '$TARGET_ROOT/icudt38.dll',
+-                             '$TARGET_ROOT/rlz.dll',
+                              '$TARGET_ROOT/First Run'])
+ 
+ env.Command('$TARGET_ROOT/First Run', '$CHROME_DIR/app/FirstRun',
+@@ -364,7 +360,7 @@
+ 
+ env_snapshot.ChromeStaticLibrary('snapshotv8', 'snapshot.cc')
+ 
+-env_snapshot.Command('snapshot.cc', '#/../v8/bin/debug/mksnapshot.exe',
++env_snapshot.Command('snapshot.cc', '#/../v8/obj/debug/mksnapshot.exe',
+                      '$SOURCE $TARGET')
+ 
+ 
+@@ -439,7 +435,7 @@
+     'tools/perf/flush_cache/SConscript',
+     'tools/test/image_diff/SConscript',
+     'third_party/hunspell/SConscript',
+-    'third_party/sqlite/SConscript',
++    '../third_party/sqlite/SConscript',
+     'views/SConscript',
+ ]
+ 
+--- a/chrome/SConscript.automated_ui_tests
++++ b/chrome/SConscript.automated_ui_tests
+@@ -47,7 +47,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/SConscript.ui_tests
++++ b/chrome/SConscript.ui_tests
+@@ -59,7 +59,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/SConscript.unit_tests
++++ b/chrome/SConscript.unit_tests
+@@ -69,7 +69,6 @@
+ 
+         '/MANIFEST',
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+@@ -97,7 +96,7 @@
+     'renderer/renderer.lib',
+     'test/chrome_plugin/test_chrome_plugin.lib',
+     'third_party/hunspell/hunspell.lib',
+-    'third_party/sqlite/sqlite.lib',
++    '../third_party/sqlite/sqlite.lib',
+     'views/views.lib',
+ ]
+ 
+--- a/chrome/app/resources/SConscript
++++ b/chrome/app/resources/SConscript
+@@ -73,7 +73,6 @@
+ env.Append(
+     LINKFLAGS = [
+         '/INCREMENTAL:NO',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/NOENTRY',
+--- a/chrome/app/theme/SConscript
++++ b/chrome/app/theme/SConscript
+@@ -27,7 +27,6 @@
+ env.Append(
+     LINKFLAGS = [
+         '/INCREMENTAL:NO',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/NOENTRY',
+--- a/chrome/browser/ie_importer.cc
++++ b/chrome/browser/ie_importer.cc
+@@ -529,8 +529,7 @@
+ std::wstring IEImporter::ResolveInternetShortcut(const std::wstring& file) {
+   win_util::CoMemReleaser<wchar_t> url;
+   CComPtr<IUniformResourceLocator> url_locator;
+-  HRESULT result = url_locator.CoCreateInstance(CLSID_InternetShortcut, NULL,
+-                                                CLSCTX_INPROC_SERVER);
++  HRESULT result = ::CoCreateInstance(CLSID_InternetShortcut, NULL, CLSCTX_INPROC_SERVER, IID_IUniformResourceLocatorW, reinterpret_cast<void**>(&url_locator));
+   if (FAILED(result))
+     return std::wstring();
+ 
+--- a/chrome/browser/importer_unittest.cc
++++ b/chrome/browser/importer_unittest.cc
+@@ -214,8 +214,7 @@
+ 
+ bool CreateUrlFile(std::wstring file, std::wstring url) {
+   CComPtr<IUniformResourceLocator> locator;
+-  HRESULT result = locator.CoCreateInstance(CLSID_InternetShortcut, NULL,
+-                                            CLSCTX_INPROC_SERVER);
++  HRESULT result = ::CoCreateInstance(CLSID_InternetShortcut, NULL, CLSCTX_INPROC_SERVER, IID_IUniformResourceLocatorW, reinterpret_cast<void**>(&locator));
+   if (FAILED(result))
+     return false;
+   CComPtr<IPersistFile> persist_file;
+--- a/chrome/browser/net/dns_master_unittest.cc
++++ b/chrome/browser/net/dns_master_unittest.cc
+@@ -5,6 +5,7 @@
+ // Multi-threaded tests of DnsMaster and DnsPrefetch slave functionality.
+ 
+ #include <time.h>
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <Wspiapi.h>  // Needed for win2k compatibility
+ 
+--- a/chrome/browser/net/dns_slave.cc
++++ b/chrome/browser/net/dns_slave.cc
+@@ -4,6 +4,7 @@
+ 
+ // See header file for description of class
+ 
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ 
+ #include "chrome/browser/net/dns_slave.h"
+--- a/chrome/browser/printing/printing_layout_uitest.cc
++++ b/chrome/browser/printing/printing_layout_uitest.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/test/ui/ui_test.h"
+ #include "chrome/browser/printing/printing_test.h"
+ #include "net/url_request/url_request_unittest.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/chrome/browser/shell_integration.cc
++++ b/chrome/browser/shell_integration.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/installer/util/util_constants.h"
+ #include "chrome/installer/util/work_item.h"
+ #include "chrome/installer/util/work_item_list.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/chrome/browser/views/frame/aero_glass_frame.cc
++++ b/chrome/browser/views/frame/aero_glass_frame.cc
+@@ -12,6 +12,7 @@
+ #include "chrome/browser/views/frame/aero_glass_non_client_view.h"
+ #include "chrome/common/resource_bundle.h"
+ #include "chrome/views/window_delegate.h"
++#include <legacy_sdk_compat.h>
+ 
+ // static
+ 
+--- a/chrome/browser/views/frame/aero_glass_non_client_view.cc
++++ b/chrome/browser/views/frame/aero_glass_non_client_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/common/resource_bundle.h"
+ #include "chrome/views/client_view.h"
+ #include "chrome/views/window_delegate.h"
++#include <legacy_sdk_compat.h>
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ // WindowResources
+--- a/chrome/browser/vista_frame.cc
++++ b/chrome/browser/vista_frame.cc
+@@ -42,6 +42,7 @@
+ 
+ #include "chromium_strings.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ // By how much the toolbar overlaps with the tab strip.
+ static const int kToolbarOverlapVertOffset = 3;
+--- a/chrome/common/SConscript
++++ b/chrome/common/SConscript
+@@ -136,7 +136,6 @@
+         '/ignore:4199',
+         '/nxcompat',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/common/resource_bundle.cc
++++ b/chrome/common/resource_bundle.cc
+@@ -21,6 +21,7 @@
+ #include "chrome/common/l10n_util.h"
+ #include "chrome/common/win_util.h"
+ #include "SkBitmap.h"
++#include <legacy_sdk_compat.h>
+ 
+ using namespace std;
+ 
+--- a/chrome/common/win_util.cc
++++ b/chrome/common/win_util.cc
+@@ -21,9 +21,10 @@
+ #include "base/win_util.h"
+ #include "chrome/common/l10n_util.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ // Ensure that we pick up this link library.
+-#pragma comment(lib, "dwmapi.lib")
++// dwmapi.lib is intentionally not linked: <dwmapi.h> is a run-time loading shim.
+ 
+ namespace win_util {
+ 
+--- a/chrome/common/win_util_unittest.cc
++++ b/chrome/common/win_util_unittest.cc
+@@ -6,6 +6,7 @@
+ #include "base/string_util.h"
+ #include "chrome/common/win_util.h"
+ #include "testing/gtest/include/gtest/gtest.h"
++#include <legacy_sdk_compat.h>
+ 
+ class WinUtilTest: public testing::Test {
+  protected:
+--- a/chrome/installer/mini_installer/SConscript
++++ b/chrome/installer/mini_installer/SConscript
+@@ -124,7 +124,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/installer/setup/SConscript
++++ b/chrome/installer/setup/SConscript
+@@ -47,7 +47,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/OPT:NOWIN98',
+--- a/chrome/installer/util/SConscript
++++ b/chrome/installer/util/SConscript
+@@ -29,8 +29,8 @@
+         "_LZMA_IN_CB",
+         "LIBXML_STATIC",
+         "PNG_USER_CONFIG",
+-        "CHROME_PNG_WRITE_SUPPORT"
+-        "U_STATIC_IMPLEMENTATION",
++        "CHROME_PNG_WRITE_SUPPORT",
++        "U_STATIC_IMPLEMENTATION"  # _U_STATIC_IMPLEMENTATION_FIXED,
+     ],
+     CCFLAGS = [
+         '/TP',
+@@ -38,7 +38,6 @@
+ )
+ 
+ input_files = [
+-    '../../app/google_update_settings$OBJSUFFIX',
+     'browser_distribution.cc',
+     'copy_tree_work_item.cc',
+     'create_dir_work_item.cc',
+--- a/chrome/test/accessibility/browser_impl.cc
++++ b/chrome/test/accessibility/browser_impl.cc
+@@ -9,6 +9,7 @@
+ #include "chrome/test/accessibility/accessibility_util.h"
+ #include "chrome/test/accessibility/keyboard_util.h"
+ #include "chrome/test/accessibility/registry_util.h"
++#include <legacy_sdk_compat.h>
+ 
+ bool CBrowserImpl::Launch(void) {
+   // TODO: Check if chrome already running.
+--- a/chrome/test/activex_test_control/SConscript
++++ b/chrome/test/activex_test_control/SConscript
+@@ -16,7 +16,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/activex_test_control/chrome_test_control.h
++++ b/chrome/test/activex_test_control/chrome_test_control.h
+@@ -12,6 +12,7 @@
+ #include "activex_test_control.h"
+ #include "chrome/test/activex_test_control/chrome_test_control_cp.h"
+ #include "chrome/test/activex_test_control/resource.h"
++#include <legacy_sdk_compat.h>
+ 
+ // ChromeTestControl
+ class ATL_NO_VTABLE ChromeTestControl
+--- a/chrome/test/chrome_plugin/SConscript
++++ b/chrome/test/chrome_plugin/SConscript
+@@ -23,7 +23,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/interactive_ui/SConscript
++++ b/chrome/test/interactive_ui/SConscript
+@@ -49,7 +49,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/memory_test/SConscript
++++ b/chrome/test/memory_test/SConscript
+@@ -43,7 +43,6 @@
+           '/INCREMENTAL',
+           '/DEBUG',
+ 
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+ 
+           '/MACHINE:X86',
+--- a/chrome/test/mini_installer_test/SConscript
++++ b/chrome/test/mini_installer_test/SConscript
+@@ -30,7 +30,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/page_cycler/SConscript
++++ b/chrome/test/page_cycler/SConscript
+@@ -43,7 +43,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/plugin/SConscript
++++ b/chrome/test/plugin/SConscript
+@@ -49,7 +49,6 @@
+         '/DEBUG',
+ 
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/reliability/SConscript
++++ b/chrome/test/reliability/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/security_tests/SConscript
++++ b/chrome/test/security_tests/SConscript
+@@ -18,7 +18,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/chrome/test/selenium/SConscript
++++ b/chrome/test/selenium/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/startup/SConscript
++++ b/chrome/test/startup/SConscript
+@@ -40,7 +40,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/test/tab_switching/SConscript
++++ b/chrome/test/tab_switching/SConscript
+@@ -42,7 +42,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/third_party/wtl/include/atlctrls.h
++++ b/chrome/third_party/wtl/include/atlctrls.h
+@@ -8,6 +8,10 @@
+ 
+ #ifndef __ATLCTRLS_H__
+ #define __ATLCTRLS_H__
++
++// Legacy SDK fallback definitions (MCGRIDINFO, DATETIMEPICKERINFO).
++#include <legacy_sdk_compat.h>
++
+ 
+ #pragma once
+ 
+--- a/chrome/tools/crash_service/SConscript
++++ b/chrome/tools/crash_service/SConscript
+@@ -27,7 +27,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/DEBUG',
+--- a/chrome/tools/perf/flush_cache/SConscript
++++ b/chrome/tools/perf/flush_cache/SConscript
+@@ -21,7 +21,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/MACHINE:X86',
+--- a/chrome/tools/test/image_diff/SConscript
++++ b/chrome/tools/test/image_diff/SConscript
+@@ -32,7 +32,6 @@
+         '/INCREMENTAL',
+         '/DEBUG',
+ 
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+ 
+         '/SUBSYSTEM:CONSOLE',
+--- a/chrome/views/accelerator.cc
++++ b/chrome/views/accelerator.cc
+@@ -8,6 +8,7 @@
+ #include "base/string_util.h"
+ #include "chrome/common/l10n_util.h"
+ #include "generated_resources.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace ChromeViews {
+ 
+--- a/net/SConscript
++++ b/net/SConscript
+@@ -186,12 +186,11 @@
+           '/Wp64',
+       ],
+       CPPDEFINES = [
+-          '_WIN32_WINNT=0x0600',
+-          'WINVER=0x0600',
++          '_WIN32_WINNT=0x0501',
++          'WINVER=0x0501',
+           '_HAS_EXCEPTIONS=0',
+       ],
+       LINKFLAGS = [
+-          '/DELAYLOAD:"dwmapi.dll"',
+           '/DELAYLOAD:"uxtheme.dll"',
+           '/MACHINE:X86',
+           '/FIXED:No',
+--- a/net/base/address_list.cc
++++ b/net/base/address_list.cc
+@@ -5,6 +5,7 @@
+ #include "net/base/address_list.h"
+ 
+ #ifdef OS_WIN
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <wspiapi.h>  // Needed for Win2k compat.
+ #else
+--- a/net/base/host_resolver.cc
++++ b/net/base/host_resolver.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "net/base/host_resolver.h"
+ 
++#include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <wspiapi.h>  // Needed for Win2k compat.
+ 
+@@ -13,6 +14,7 @@
+ #include "net/base/address_list.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/winsock_init.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace net {
+ 
+--- a/net/tools/tld_cleanup/SConscript
++++ b/net/tools/tld_cleanup/SConscript
+@@ -27,7 +27,6 @@
+     LINKFLAGS = [
+         '/INCREMENTAL',
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/DEBUG',
+         '/SUBSYSTEM:CONSOLE',
+--- a/rlz/SConscript
++++ b/rlz/SConscript
+@@ -4,7 +4,12 @@
+ 
+ Import('env')
+ 
+-env.Install('$TARGET_ROOT',
+-            ['binaries/rlz.dll',
+-             'binaries/rlz_dll.pdb'])
++# legacy-build: rlz binaries are optional
++# The public checkout has no prebuilt rlz.dll / rlz_dll.pdb;
++# rlz.cc loads the DLL dynamically and no-ops if it is absent.
++_rlz_binaries = [f for f in ('binaries/rlz.dll',
++                             'binaries/rlz_dll.pdb')
++                 if File(f).exists()]
++if _rlz_binaries:
++  env.Install('$TARGET_ROOT', _rlz_binaries)
+ 
+--- a/sandbox/src/SConscript
++++ b/sandbox/src/SConscript
+@@ -107,7 +107,6 @@
+ 
+ env_tests.Prepend(
+     LINKFLAGS = [
+-        '/DELAYLOAD:dwmapi.dll',
+         '/DELAYLOAD:uxtheme.dll',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/sandbox/src/integrity_level_test.cc
++++ b/sandbox/src/integrity_level_test.cc
+@@ -11,6 +11,7 @@
+ #include "sandbox/src/sandbox_policy.h"
+ #include "sandbox/src/sandbox_factory.h"
+ #include "sandbox/tests/common/controller.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace sandbox {
+ 
+--- a/sandbox/src/process_thread_policy.cc
++++ b/sandbox/src/process_thread_policy.cc
+@@ -14,6 +14,7 @@
+ #include "sandbox/src/policy_params.h"
+ #include "sandbox/src/sandbox_types.h"
+ #include "sandbox/src/win_utils.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace {
+ 
+--- a/sandbox/src/restricted_token_utils.cc
++++ b/sandbox/src/restricted_token_utils.cc
+@@ -15,6 +15,7 @@
+ #include "sandbox/src/restricted_token.h"
+ #include "sandbox/src/security_level.h"
+ #include "sandbox/src/sid.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace sandbox {
+ 
+--- a/third_party/WebKit/WebCore/css/CSSGrammar.y
++++ b/third_party/WebKit/WebCore/css/CSSGrammar.y
+@@ -120,6 +120,7 @@
+ %}
+ 
+ %pure_parser
++%parse-param { void* parser } /* legacy-build: Bison 3 */
+ 
+ %union {
+     CSSRule* rule;
+@@ -147,7 +148,7 @@
+ 
+ %{
+ 
+-static inline int cssyyerror(const char*) { return 1; }
++static inline int cssyyerror(void*, const char*) { return 1; }
+ static int cssyylex(YYSTYPE* yylval) { return CSSParser::current()->lex(yylval); }
+ 
+ %}
+@@ -1104,10 +1105,10 @@
+       $$.string = $1;
+   }
+   /* We might need to actually parse the number from a dimension, but we can't just put something that uses $$.string into unary_term. */
+-  | DIMEN maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_DIMENSION }
+-  | unary_operator DIMEN maybe_space { $$.id = 0; $$.string = $2; $$.unit = CSSPrimitiveValue::CSS_DIMENSION }
++  | DIMEN maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_DIMENSION; }
++  | unary_operator DIMEN maybe_space { $$.id = 0; $$.string = $2; $$.unit = CSSPrimitiveValue::CSS_DIMENSION; }
+   | URI maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_URI; }
+-  | UNICODERANGE maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE }
++  | UNICODERANGE maybe_space { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_UNICODE_RANGE; }
+   | hexcolor { $$.id = 0; $$.string = $1; $$.unit = CSSPrimitiveValue::CSS_RGBCOLOR; }
+   | '#' maybe_space { $$.id = 0; $$.string = ParseString(); $$.unit = CSSPrimitiveValue::CSS_RGBCOLOR; } /* Handle error case: "color: #;" */
+ /* FIXME: according to the specs a function can have a unary_operator in front. I know no case where this makes sense */
+--- a/third_party/WebKit/WebCore/css/make-css-file-arrays.pl
++++ b/third_party/WebKit/WebCore/css/make-css-file-arrays.pl
+@@ -28,7 +28,25 @@
+ GetOptions('preprocessor=s' => \$preprocessor);
+ 
+ if (!$preprocessor) {
+-    $preprocessor = "/usr/bin/gcc -E -P -x c++";
++    $preprocessor = "";  # legacy-build: unused, CSS read in Perl
++}
++
++sub ReadCSSWithoutCppComments
++{
++    my ($fileName) = @_;
++
++    local *CSSFILE;
++    open(CSSFILE, "<$fileName") or die "Could not open $fileName";
++    binmode(CSSFILE);
++    my $text = do { local $/; <CSSFILE> };
++    close(CSSFILE);
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    # Strings first so "//" inside a string is not taken for a comment.
++    $text =~ s{("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|/\*.*?\*/|//[^\n]*}{defined($1) ? $1 : " "}gse;
++
++    return $text;
+ }
+ 
+ my $header = $ARGV[0];
+@@ -47,10 +65,8 @@
+     $in =~ /(\w+)\.css$/ or die;
+     my $name = $1;
+ 
+-    # Slurp in the CSS file.
+-    open IN, $preprocessor . " " . $in . "|" or die;
+-    my $text; { local $/; $text = <IN>; }
+-    close IN;
++    # legacy-build: read the CSS directly (no gcc).
++    my $text = ReadCSSWithoutCppComments($in);
+ 
+     # Remove comments in a simple-minded way that will work fine for our files.
+     # Could do this a fancier way if we were worried about arbitrary CSS source.
+--- a/third_party/WebKit/WebCore/dom/make_names.pl
++++ b/third_party/WebKit/WebCore/dom/make_names.pl
+@@ -44,7 +44,7 @@
+ my $tagsNullNamespace = 0;
+ my $attrsNullNamespace = 0;
+ my $extraDefines = 0;
+-my $preprocessor = "/usr/bin/gcc -E -P -x c++";
++my $preprocessor = "";
+ 
+ GetOptions('tags=s' => \$tagsFile, 
+     'attrs=s' => \$attrsFile,
+@@ -83,31 +83,260 @@
+ 
+ ## Support routines
+ 
++
++# Fork-free replacement for gcc -E -P -x c++.
++# WebKit IDL files use a limited set of C preprocessor directives.
++# This avoids spawning gcc from Windows Perl.
++
++sub EvaluatePreprocessorCondition {
++    my ($expression, $defs) = @_;
++
++    my @tokens = $expression =~
++        /(defined|\w+|&&|\|\||[()!])/g;
++
++    my ($parseOr, $parseAnd, $parseNot, $parsePrimary);
++
++    $parsePrimary = sub {
++        my $token = shift(@tokens);
++        return 0 unless defined($token);
++
++        if ($token eq "(") {
++            my $value = $parseOr->();
++            shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            return $value;
++        }
++
++        if ($token eq "defined") {
++            my $name = shift(@tokens);
++
++            if (defined($name) && $name eq "(") {
++                $name = shift(@tokens);
++                shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            }
++
++            return (defined($name) && exists($defs->{$name})) ? 1 : 0;
++        }
++
++        return $token + 0 if ($token =~ /^\d+$/);
++
++        if (@tokens && $tokens[0] eq "(") {
++            my $depth = 0;
++
++            while (@tokens) {
++                my $skipped = shift(@tokens);
++                $depth++ if ($skipped eq "(");
++                $depth-- if ($skipped eq ")");
++                last if ($depth == 0);
++            }
++
++            return 0;
++        }
++
++        my $value = exists($defs->{$token}) ? $defs->{$token} : 0;
++        return ($value =~ /^\d+$/) ? $value + 0 : 0;
++    };
++
++    $parseNot = sub {
++        if (@tokens && $tokens[0] eq "!") {
++            shift(@tokens);
++            return $parseNot->() ? 0 : 1;
++        }
++
++        return $parsePrimary->();
++    };
++
++    $parseAnd = sub {
++        my $value = $parseNot->();
++
++        while (@tokens && $tokens[0] eq "&&") {
++            shift(@tokens);
++            my $right = $parseNot->();
++            $value = ($value && $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    $parseOr = sub {
++        my $value = $parseAnd->();
++
++        while (@tokens && $tokens[0] eq "||") {
++            shift(@tokens);
++            my $right = $parseAnd->();
++            $value = ($value || $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    my $result = $parseOr->();
++
++    die "Unsupported preprocessor expression: $expression\n"
++        if (@tokens);
++
++    return $result ? 1 : 0;
++}
++
++sub PreprocessIDLFile {
++    my ($fileName, $defines) = @_;
++
++    my %defs;
++
++    foreach my $define (split(/\s+/, $defines)) {
++        next unless length($define);
++
++        my ($name, $value) = split(/=/, $define, 2);
++        $defs{$name} = defined($value) ? $value : 1;
++    }
++
++    local *IDLFILE;
++
++    open(IDLFILE, "<$fileName")
++        or die "Could not open $fileName";
++
++    binmode(IDLFILE);
++
++    my $text = do {
++        local $/;
++        <IDLFILE>
++    };
++
++    close(IDLFILE);
++
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    $text =~ s{/\*.*?\*/|//[^\n]*}{ }gs;
++
++    my @output;
++    my @stack;
++    my $active = 1;
++
++    foreach my $line (split(/\n/, $text)) {
++
++        if ($line =~ /^\s*#\s*(\w+)\s*(.*?)\s*$/) {
++
++            my ($directive, $argument) = ($1, $2);
++
++            if ($directive eq "if" ||
++                $directive eq "ifdef" ||
++                $directive eq "ifndef") {
++
++                my $condition = 0;
++
++                if ($active) {
++                    if ($directive eq "if") {
++                        $condition =
++                            EvaluatePreprocessorCondition(
++                                $argument, \%defs);
++
++                    } elsif ($directive eq "ifdef") {
++                        $condition =
++                            exists($defs{$argument}) ? 1 : 0;
++
++                    } else {
++                        $condition =
++                            exists($defs{$argument}) ? 0 : 1;
++                    }
++                }
++
++                push(@stack, {
++                    parentActive => $active,
++                    taken => $condition
++                });
++
++                $active = ($active && $condition) ? 1 : 0;
++
++            } elsif ($directive eq "elif") {
++
++                my $state = $stack[-1]
++                    or die "#elif without #if in $fileName\n";
++
++                if ($state->{parentActive} && !$state->{taken}) {
++                    my $condition =
++                        EvaluatePreprocessorCondition(
++                            $argument, \%defs);
++
++                    $state->{taken} = $condition;
++                    $active = $condition;
++                } else {
++                    $active = 0;
++                }
++
++            } elsif ($directive eq "else") {
++
++                my $state = $stack[-1]
++                    or die "#else without #if in $fileName\n";
++
++                $active =
++                    ($state->{parentActive} && !$state->{taken})
++                    ? 1 : 0;
++
++                $state->{taken} = 1;
++
++            } elsif ($directive eq "endif") {
++
++                my $state = pop(@stack)
++                    or die "#endif without #if in $fileName\n";
++
++                $active = $state->{parentActive};
++
++            } elsif ($active && $directive eq "define") {
++
++                if ($argument =~ /^(\w+)(?:\s+(.*))?$/) {
++                    $defs{$1} = defined($2) ? $2 : "";
++                }
++
++            } elsif ($active && $directive eq "undef") {
++
++                delete($defs{$argument});
++            }
++
++            next;
++        }
++
++        push(@output, "$line\n") if ($active);
++    }
++
++    die "Unterminated #if in $fileName\n" if (@stack);
++
++    return @output;
++}
++
+ sub readNames
+ {
+     my $namesFile = shift;
+ 
+-    if ($extraDefines eq 0) {
+-        die "Failed to open file: $namesFile" unless open NAMES, $preprocessor . " " . $namesFile . "|" or die;
+-    } else {
+-        die "Failed to open file: $namesFile" unless open NAMES, $preprocessor . " -D" . join(" -D", split(" ", $extraDefines)) . " " . $namesFile . "|" or die;
+-    }
++    my $defines = $extraDefines;
++
++    # make_names.pl uses "0" to mean no extra defines.
++    $defines = "" if (!defined($defines) || $defines eq "0");
++
++    print STDERR
++        "Running internal Perl preprocessing for $namesFile\n";
++
++    my @preprocessed = PreprocessIDLFile(
++        $namesFile,
++        $defines
++    );
+ 
+     my @names = ();
+-    while (<NAMES>) {
+-        next if (m/#/);
+-        next if (m/^[ \t]*$/);
+-        s/-/_/g;
+-        chomp $_;
+-        push @names, $_;
+-    }    
+-    close(NAMES);
+-    
+-    die "Failed to read names from file: $namesFile" unless (scalar(@names));
+-    
+-    return @names
+-}
+-
++
++    foreach my $line (@preprocessed) {
++        next if ($line =~ m/#/);
++        next if ($line =~ m/^[ \t]*$/);
++
++        $line =~ s/-/_/g;
++        chomp($line);
++
++        push(@names, $line);
++    }
++
++    die "Failed to read names from file: $namesFile\n"
++        unless (scalar(@names));
++
++    return @names;
++}
+ sub printMacros
+ {
+     my ($F, $macro, $suffix, @names) = @_;
+--- a/third_party/WebKit/WebCore/xml/XPathGrammar.y
++++ b/third_party/WebKit/WebCore/xml/XPathGrammar.y
+@@ -51,6 +51,7 @@
+ %}
+ 
+ %pure_parser
++%parse-param { void* parserParameter } /* legacy-build: Bison 3 */
+ 
+ %union
+ {
+@@ -69,7 +70,7 @@
+ %{
+ 
+ int xpathyylex(YYSTYPE* yylval) { return Parser::current()->lex(yylval); }
+-void xpathyyerror(const char* str) { }
++void xpathyyerror(void*, const char* str) { }
+     
+ %}
+ 
+--- a/third_party/WebKit/WebCore/xml/XPathParser.cpp
++++ b/third_party/WebKit/WebCore/xml/XPathParser.cpp
+@@ -472,7 +472,7 @@
+     
+     Parser* oldParser = currentParser;
+     currentParser = this;
+-    int parseError = xpathyyparse(this);
++    int parseError = ::xpathyyparse(this);
+     currentParser = oldParser;
+ 
+     if (parseError) {
+--- a/third_party/scons/scons-local-0.98.3/SCons/Platform/win32.py
++++ b/third_party/scons/scons-local-0.98.3/SCons/Platform/win32.py
+@@ -303,6 +303,16 @@
+             env['ENV'][var] = v
+ 
+     env['ENV']['PATHEXT'] = '.COM;.EXE;.BAT;.CMD'
++
++    # legacy-build patch: inherit an externally provisioned MSVC.
++    for _var in ('INCLUDE', 'LIB', 'BISON_PKGDATADIR'):
++        _val = os.environ.get(_var)
++        if _val:
++            env['ENV'][_var] = _val
++    for _dir in os.environ.get('PATH', '').split(os.pathsep):
++        if _dir and os.path.isfile(os.path.join(_dir, 'cl.exe')):
++            env['ENV']['PATH'] = _dir + os.pathsep + env['ENV'].get('PATH', '')
++            break
+     env['OBJPREFIX']      = ''
+     env['OBJSUFFIX']      = '.obj'
+     env['SHOBJPREFIX']    = '$OBJPREFIX'
+--- a/webkit/SConscript
++++ b/webkit/SConscript
+@@ -170,8 +170,8 @@
+       '_CRT_NONSTDC_NO_WARNINGS',
+       '_CRT_NONSTDC_NO_DEPRECATE',
+       ['CRASH', '__debugbreak'],
+-      '_WIN32_WINNT=0x0600',
+-      'WINVER=0x0600',
++      '_WIN32_WINNT=0x0501',
++      'WINVER=0x0501',
+     ])
+ 
+   env.Prepend(
+--- a/webkit/SConscript.port
++++ b/webkit/SConscript.port
+@@ -48,7 +48,7 @@
+ if env['PLATFORM'] == 'win32':
+   # These files aren't win32-specific, they're just files that haven't yet been
+   # made portable.
+-  input_files = [
++  input_files += [
+     '$PORT_DIR/bridge/FrameWin.cpp',
+     '$PORT_DIR/bridge/HistoryWin.cpp',
+     '$PORT_DIR/bridge/PageWin.cpp',
+@@ -98,6 +98,7 @@
+     '$PORT_DIR/platform/graphics/FontWin.cpp',
+     '$PORT_DIR/platform/graphics/GlyphPageTreeNodeWin.cpp',
+     '$PORT_DIR/platform/graphics/GraphicsContextSkia.cpp',
++        '$PORT_DIR/platform/graphics/GraphicsContextPrivate.cpp',  # legacy-build: complex-text + GraphicsContextPrivate
+     '$PORT_DIR/platform/graphics/IconWin.cpp',
+     '$PORT_DIR/platform/graphics/ImageBufferSkia.cpp',
+     '$PORT_DIR/platform/graphics/ImageSkia.cpp',
+@@ -112,7 +113,7 @@
+ 
+ if env['PLATFORM'] == 'win32':
+   # These are extremely win32 specific and will never be ported.
+-  input_files = [
++  input_files += [
+     '$PORT_DIR/platform/graphics/IntPointWin.cpp',
+     '$PORT_DIR/platform/graphics/IntRectWin.cpp',
+     '$PORT_DIR/platform/graphics/IntSizeWin.cpp',
+--- a/webkit/activex_shim/activex_util.cc
++++ b/webkit/activex_shim/activex_util.cc
+@@ -11,6 +11,7 @@
+ #include "base/string_util.h"
+ #include "webkit/activex_shim/npp_impl.h"
+ #include "webkit/activex_shim/activex_plugin.h"
++#include <legacy_sdk_compat.h>
+ 
+ using std::string;
+ using std::wstring;
+@@ -376,7 +377,7 @@
+     case VT_UI4:
+     case VT_UINT: {
+       ScopedVariant tmp;
+-      if (FAILED(VariantChangeType(&tmp, vt, 0, VT_I4)))
++      if (FAILED(LegacyVariantChangeType(&tmp, vt, 0, VT_I4)))
+         return false;
+       npv->type = NPVariantType_Int32;
+       npv->value.intValue = tmp.lVal;
+@@ -389,7 +390,7 @@
+     case VT_R4:
+     case VT_R8: {
+       ScopedVariant tmp;
+-      if (FAILED(VariantChangeType(&tmp, vt, 0, VT_R8)))
++      if (FAILED(LegacyVariantChangeType(&tmp, vt, 0, VT_R8)))
+         return false;
+       npv->type = NPVariantType_Double;
+       npv->value.doubleValue = tmp.dblVal;
+--- a/webkit/activex_shim/web_activex_site.cc
++++ b/webkit/activex_shim/web_activex_site.cc
+@@ -12,6 +12,7 @@
+ #include "webkit/activex_shim/activex_plugin.h"
+ #include "webkit/activex_shim/npp_impl.h"
+ #include "webkit/activex_shim/web_activex_container.h"
++#include <legacy_sdk_compat.h>
+ 
+ namespace activex_shim {
+ 
+--- a/webkit/activex_shim_dll/SConscript
++++ b/webkit/activex_shim_dll/SConscript
+@@ -24,7 +24,6 @@
+         '/INCREMENTAL',
+ 
+         '/MANIFEST',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/MACHINE:X86',
+         '/FIXED:No',
+--- a/webkit/build/JavaScriptCore/SConscript
++++ b/webkit/build/JavaScriptCore/SConscript
+@@ -127,8 +127,8 @@
+                 ],
+         CPPDEFINES = [
+                 'CRASH=__debugbreak',
+-                '_WIN32_WINNT=0x0600',
+-                'WINVER=0x0600',
++                '_WIN32_WINNT=0x0501',
++                'WINVER=0x0501',
+                 ],
+         CCFLAGS = [
+                 '/TP',
+--- a/webkit/build/V8Bindings/SConscript
++++ b/webkit/build/V8Bindings/SConscript
+@@ -279,7 +279,7 @@
+ # TODO(erg): Get Frame.h ported and half of this should compile. Get whatever
+ #            String.h is referenced below and the other half should compile
+ if env['PLATFORM'] == 'win32':
+-  inputs = [
++  inputs += [
+     '$DERIVED_DIR/V8Clipboard.cpp',
+     '$DERIVED_DIR/V8DOMWindow.cpp',
+     '$DERIVED_DIR/V8HTMLInputElement.cpp',
+--- a/webkit/build/port/SConscript
++++ b/webkit/build/port/SConscript
+@@ -560,9 +560,7 @@
+                '$DERIVED_DIR/%s.h'   % file],
+               ['$WEBKIT_PORT_DIR/%s/%s.y' % (dir, file)],
+               ['$YACC -d -p %s ${SOURCES[0].posix} ' % name +
+-                 '-o ${TARGET.posix}',
+-               Action(create_h_wrapper),
+-               Delete('${TARGETS[1]}pp')])
++                 '--defines=${TARGETS[1].posix} -o ${TARGET.posix}'])  # legacy-build: bison writes the .h directly
+ 
+ BuildYacc(env, 'xml', 'xpathyy', 'XPathGrammar')
+ BuildYacc(env, 'css', 'cssyy',   'CSSGrammar')
+--- a/webkit/glue/plugins/test/SConscript
++++ b/webkit/glue/plugins/test/SConscript
+@@ -46,7 +46,6 @@
+ 
+     LINKFLAGS = [
+         '/INCREMENTAL',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
+--- a/webkit/pending/makeprop.pl
++++ b/webkit/pending/makeprop.pl
+@@ -27,7 +27,7 @@
+ my @names = ();
+ while (<NAMES>) {
+   next if (m/#/);
+-  chomp $_;
++  $_ =~ s/[\r\n]+\z//;  # legacy-build: CR-tolerant
+   next if ($_ eq "");
+   push @names, $_;
+ }
+--- a/webkit/pending/makevalues.pl
++++ b/webkit/pending/makevalues.pl
+@@ -27,7 +27,7 @@
+ my @names = ();
+ while (<NAMES>) {
+   next if (m/#/);
+-  chomp $_;
++  $_ =~ s/[\r\n]+\z//;  # legacy-build: CR-tolerant
+   next if ($_ eq "");
+   push @names, $_;
+ }
+--- a/webkit/port/bindings/scripts/IDLParser.pm
++++ b/webkit/port/bindings/scripts/IDLParser.pm
+@@ -54,6 +54,226 @@
+     return $reference;
+ }
+ 
++
++# Fork-free replacement for gcc -E -P -x c++.
++# WebKit IDL files use a limited set of C preprocessor directives.
++# This avoids spawning gcc from Windows Perl.
++
++sub EvaluatePreprocessorCondition {
++    my ($expression, $defs) = @_;
++
++    my @tokens = $expression =~
++        /(defined|\w+|&&|\|\||[()!])/g;
++
++    my ($parseOr, $parseAnd, $parseNot, $parsePrimary);
++
++    $parsePrimary = sub {
++        my $token = shift(@tokens);
++        return 0 unless defined($token);
++
++        if ($token eq "(") {
++            my $value = $parseOr->();
++            shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            return $value;
++        }
++
++        if ($token eq "defined") {
++            my $name = shift(@tokens);
++
++            if (defined($name) && $name eq "(") {
++                $name = shift(@tokens);
++                shift(@tokens) if (@tokens && $tokens[0] eq ")");
++            }
++
++            return (defined($name) && exists($defs->{$name})) ? 1 : 0;
++        }
++
++        return $token + 0 if ($token =~ /^\d+$/);
++
++        if (@tokens && $tokens[0] eq "(") {
++            my $depth = 0;
++
++            while (@tokens) {
++                my $skipped = shift(@tokens);
++                $depth++ if ($skipped eq "(");
++                $depth-- if ($skipped eq ")");
++                last if ($depth == 0);
++            }
++
++            return 0;
++        }
++
++        my $value = exists($defs->{$token}) ? $defs->{$token} : 0;
++        return ($value =~ /^\d+$/) ? $value + 0 : 0;
++    };
++
++    $parseNot = sub {
++        if (@tokens && $tokens[0] eq "!") {
++            shift(@tokens);
++            return $parseNot->() ? 0 : 1;
++        }
++
++        return $parsePrimary->();
++    };
++
++    $parseAnd = sub {
++        my $value = $parseNot->();
++
++        while (@tokens && $tokens[0] eq "&&") {
++            shift(@tokens);
++            my $right = $parseNot->();
++            $value = ($value && $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    $parseOr = sub {
++        my $value = $parseAnd->();
++
++        while (@tokens && $tokens[0] eq "||") {
++            shift(@tokens);
++            my $right = $parseAnd->();
++            $value = ($value || $right) ? 1 : 0;
++        }
++
++        return $value;
++    };
++
++    my $result = $parseOr->();
++
++    die "Unsupported preprocessor expression: $expression\n"
++        if (@tokens);
++
++    return $result ? 1 : 0;
++}
++
++sub PreprocessIDLFile {
++    my ($fileName, $defines) = @_;
++
++    my %defs;
++
++    foreach my $define (split(/\s+/, $defines)) {
++        next unless length($define);
++
++        my ($name, $value) = split(/=/, $define, 2);
++        $defs{$name} = defined($value) ? $value : 1;
++    }
++
++    local *IDLFILE;
++
++    open(IDLFILE, "<$fileName")
++        or die "Could not open $fileName";
++
++    binmode(IDLFILE);
++
++    my $text = do {
++        local $/;
++        <IDLFILE>
++    };
++
++    close(IDLFILE);
++
++    $text = "" unless defined($text);
++    $text =~ s/\r\n?/\n/g;
++
++    $text =~ s{/\*.*?\*/|//[^\n]*}{ }gs;
++
++    my @output;
++    my @stack;
++    my $active = 1;
++
++    foreach my $line (split(/\n/, $text)) {
++
++        if ($line =~ /^\s*#\s*(\w+)\s*(.*?)\s*$/) {
++
++            my ($directive, $argument) = ($1, $2);
++
++            if ($directive eq "if" ||
++                $directive eq "ifdef" ||
++                $directive eq "ifndef") {
++
++                my $condition = 0;
++
++                if ($active) {
++                    if ($directive eq "if") {
++                        $condition =
++                            EvaluatePreprocessorCondition(
++                                $argument, \%defs);
++
++                    } elsif ($directive eq "ifdef") {
++                        $condition =
++                            exists($defs{$argument}) ? 1 : 0;
++
++                    } else {
++                        $condition =
++                            exists($defs{$argument}) ? 0 : 1;
++                    }
++                }
++
++                push(@stack, {
++                    parentActive => $active,
++                    taken => $condition
++                });
++
++                $active = ($active && $condition) ? 1 : 0;
++
++            } elsif ($directive eq "elif") {
++
++                my $state = $stack[-1]
++                    or die "#elif without #if in $fileName\n";
++
++                if ($state->{parentActive} && !$state->{taken}) {
++                    my $condition =
++                        EvaluatePreprocessorCondition(
++                            $argument, \%defs);
++
++                    $state->{taken} = $condition;
++                    $active = $condition;
++                } else {
++                    $active = 0;
++                }
++
++            } elsif ($directive eq "else") {
++
++                my $state = $stack[-1]
++                    or die "#else without #if in $fileName\n";
++
++                $active =
++                    ($state->{parentActive} && !$state->{taken})
++                    ? 1 : 0;
++
++                $state->{taken} = 1;
++
++            } elsif ($directive eq "endif") {
++
++                my $state = pop(@stack)
++                    or die "#endif without #if in $fileName\n";
++
++                $active = $state->{parentActive};
++
++            } elsif ($active && $directive eq "define") {
++
++                if ($argument =~ /^(\w+)(?:\s+(.*))?$/) {
++                    $defs{$1} = defined($2) ? $2 : "";
++                }
++
++            } elsif ($active && $directive eq "undef") {
++
++                delete($defs{$argument});
++            }
++
++            next;
++        }
++
++        push(@output, "$line\n") if ($active);
++    }
++
++    die "Unterminated #if in $fileName\n" if (@stack);
++
++    return @output;
++}
++
+ # Returns the parsed 'idlDocument'
+ sub Parse
+ {
+@@ -72,9 +292,7 @@
+ 
+     print " | *** Starting to parse $fileName...\n |\n" unless $beQuiet;
+ 
+-    open FILE, $preprocessor . " " . join(" ", (map { "-D$_" } split(/ /, $defines))) . " ". $fileName . "|" or die "Could not open $fileName";
+-    my @documentContent = <FILE>;
+-    close FILE;
++    my @documentContent = PreprocessIDLFile($fileName, $defines);
+ 
+     my $dataAvailable = 0;
+ 
+--- a/webkit/tools/npapi_layout_test_plugin/SConscript
++++ b/webkit/tools/npapi_layout_test_plugin/SConscript
+@@ -29,7 +29,6 @@
+     ],
+ 
+     LINKFLAGS = [
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
+--- a/webkit/tools/test_shell/SConscript
++++ b/webkit/tools/test_shell/SConscript
+@@ -70,7 +70,6 @@
+ 
+     LINKFLAGS = [
+         '/DELAYLOAD:"ws2_32.dll"',
+-        '/DELAYLOAD:"dwmapi.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+         '/FIXED:No',
+         '/SUBSYSTEM:CONSOLE',
