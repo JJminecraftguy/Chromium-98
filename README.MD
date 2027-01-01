@@ -6,4 +6,5 @@ Get Build Stable - 50%, have only has ran on —-no-sandbox mode on windows 11, 
 Windows 2K Compatibility - Possibly, but not tested yet\
 Windows 98 Compatibility - No
 
-Thanks to Jeremiah Shugrue (jpshugrue) for making Win9XTLS. I will be using it to get tls 1.3 compatibility to legacy versions of windows with no tls 1.3.
+Thanks to Jeremiah Shugrue (jpshugrue) for making Win9XTLS.\
+I will be using it to get tls 1.3 compatibility to legacy versions of windows with no tls 1.3.
