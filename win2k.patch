@@ -2256,25 +2256,51 @@
 +}  // namespace net
 --- /dev/null
 +++ b/base/rand_s_win2k.cc
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,45 @@
 +#include <windows.h>
 +#include <wincrypt.h>
 +#include <errno.h>
 +
 +#pragma comment(lib, "advapi32.lib")
 +
++namespace {
++
++typedef BOOLEAN (WINAPI* RtlGenRandomFunction)(PVOID, ULONG);
++
++RtlGenRandomFunction GetRtlGenRandom() {
++  return reinterpret_cast<RtlGenRandomFunction>(GetProcAddress(
++      GetModuleHandleW(L"advapi32.dll"), "SystemFunction036"));
++}
++
++HCRYPTPROV GetProvider() {
++  static HCRYPTPROV cached = 0;
++  if (!cached) {
++    HCRYPTPROV provider = 0;
++    if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
++                              CRYPT_VERIFYCONTEXT))
++      return 0;
++    if (InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&cached),
++                                   static_cast<LONG>(provider), 0) != 0)
++      CryptReleaseContext(provider, 0);
++  }
++  return cached;
++}
++
++}  // namespace
++
 +extern "C" int __cdecl win2k_rand_s(unsigned int* value) {
 +  if (!value)
 +    return EINVAL;
 +
-+  HCRYPTPROV provider = 0;
-+  if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
-+                            CRYPT_VERIFYCONTEXT))
++  static RtlGenRandomFunction rtl_gen_random = GetRtlGenRandom();
++  if (rtl_gen_random)
++    return rtl_gen_random(value, sizeof(*value)) ? 0 : EIO;
++
++  HCRYPTPROV provider = GetProvider();
++  if (!provider || !CryptGenRandom(provider, sizeof(*value),
++                                   reinterpret_cast<BYTE*>(value)))
 +    return EIO;
-+  BOOL ok = CryptGenRandom(provider, sizeof(*value),
-+                           reinterpret_cast<BYTE*>(value));
-+  CryptReleaseContext(provider, 0);
-+  return ok ? 0 : EIO;
++  return 0;
 +}
 --- a/chrome/common/rand_util.cc
 +++ b/chrome/common/rand_util.cc
@@ -2317,3 +2343,57 @@
  
      return static_cast<double>(u) / (static_cast<double>(UINT_MAX) + 1.0);
  }
+--- a/sandbox/src/service_resolver.cc
++++ b/sandbox/src/service_resolver.cc
+@@ -334,8 +334,14 @@
+ 
+   if (kMovEax != function_code.mov_eax || kXorEcx != function_code.xor_ecx ||
+       kLeaEdx != function_code.lea_edx || kCallFs1 != function_code.call_fs1 ||
+-      kCallFs2Ret != function_code.call_fs2_ret)
+-    return false;
++      kCallFs2Ret != function_code.call_fs2_ret) {
++    // Windows 8 and later: mov eax, id; mov edx, stub; call edx; ret n.
++    const ServiceEntry* modern =
++        reinterpret_cast<const ServiceEntry*>(&function_code);
++    if (kMovEax != modern->mov_eax || kMovEdx != modern->mov_edx ||
++        kCallEdx != modern->call_ptr_edx || kRet != modern->ret)
++      return false;
++  }
+ 
+   // Save the verified code
+   memcpy(local_thunk, &function_code, sizeof(function_code));
+--- a/sandbox/src/Wow64.cc
++++ b/sandbox/src/Wow64.cc
+@@ -115,6 +115,11 @@
+ // our caller.
+ bool Wow64::WaitForNtdll(DWORD timeout_ms) {
+   DCHECK(!init_);
++  // From Vista on, the 32 bit ntdll is already mapped in a suspended process.
++  OSVERSIONINFO version = {sizeof(version)};
++  if (::GetVersionEx(&version) && version.dwMajorVersion >= 6)
++    return true;
++
+   if (!IsWow64())
+     return true;
+ 
+--- a/chrome/renderer/renderer_main.cc
++++ b/chrome/renderer/renderer_main.cc
+@@ -21,6 +21,8 @@
+ #include "chromium_strings.h"
+ #include "generated_resources.h"
+ 
++extern "C" int __cdecl win2k_rand_s(unsigned int* value);
++
+ // This function provides some ways to test crash and assertion handling
+ // behavior of the renderer.
+ static void HandleRendererErrorTestParameters(const CommandLine& command_line) {
+@@ -79,6 +81,9 @@
+     bool run_loop = true;
+     if (!no_sandbox) {
+       if (target_services) {
++        // Load the random number generator while it is still allowed.
++        unsigned int warm_up;
++        win2k_rand_s(&warm_up);
+         target_services->LowerToken();
+       } else {
+         run_loop = false;
