@@ -24,7 +24,44 @@ env:
   DEPS_CACHE_KEY: deps-v6
 
 jobs:
+  tls:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Build w9xtls.dll
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686
+          mkdir extract out
+          (cd extract && git apply --include='third_party/win9xtls_memio/*' ../repo/win2k.patch)
+          git init -q tls
+          cd tls
+          git remote add origin https://github.com/jpshugrue/Win9XTLS.git
+          git fetch -q --depth 1 origin 9aab137211a9dc75f67a39d1a9a68d885c41e7fe
+          git checkout -q FETCH_HEAD
+          git submodule update --init --depth 1
+          python3 ../extract/third_party/win9xtls_memio/apply.py .
+          make -j4 TARGET=mingw build/mingw/dll/w9xtls.dll
+          python3 scripts/check_win9x_imports.py build/mingw/dll/w9xtls.dll
+          cp build/mingw/dll/w9xtls.dll ../out/
+          cp LICENSE ../out/LICENSE-Win9XTLS.txt
+          cp third_party/wolfssl/COPYING ../out/LICENSE-wolfSSL.txt
+          tar -czf ../out/w9xtls-source.tar.gz --exclude=./build --exclude=.git .
+
+      - name: Upload TLS library
+        uses: actions/upload-artifact@v4
+        with:
+          name: w9xtls
+          path: out/
+          if-no-files-found: error
+
   build:
+    needs: tls
     runs-on: windows-2022
     timeout-minutes: 360
     defaults:
@@ -448,6 +485,7 @@ jobs:
           ROOT = os.path.join(WS, 'chromium')
           OUT = os.path.join(WS, 'legacy-patches')
           PATCH = os.path.join(WS, 'repo', 'compiling.patch')
+          WIN2K = os.path.join(WS, 'repo', 'win2k.patch')
           ENV = dict(os.environ, GIT_DIR=tempfile.mkdtemp(), GIT_WORK_TREE=ROOT)
 
           def git(*args, env=None):
@@ -465,6 +503,7 @@ jobs:
               return git('write-tree', env=ENV).decode().strip()
 
           git('apply', PATCH)
+          git('apply', WIN2K)
 
           # V8: Keep populated native JavaScript libraries in the final library.
           V8_SCONSCRIPT = 'v8/src/SConscript'
@@ -550,6 +589,8 @@ jobs:
           if not combined.endswith(b'\n'):
               combined += b'\n'
 
+          with open(WIN2K, 'rb') as f:
+              combined += f.read()
           combined += git('diff', '--binary', before, after, env=ENV)
 
           with open(os.path.join(OUT, 'compiling.patch'), 'wb') as f:
@@ -687,6 +728,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
           
+      - name: Download TLS library
+        uses: actions/download-artifact@v4
+        with:
+          name: w9xtls
+          path: w9xtls
+
       - name: Assemble clean release
         run: |
           $ErrorActionPreference = 'Stop'
@@ -701,6 +748,8 @@ jobs:
           Copy-Item "$out\themes\default.dll" "$rel\Themes"
           Copy-Item "$cr\chrome\third_party\hunspell\dictionaries\en-US.bdic" "$rel\Dictionaries"
           Copy-Item "$cr\webkit\port\page\inspector\*" "$rel\Resources\Inspector" -Recurse -Force
+          Copy-Item "$env:GITHUB_WORKSPACE\w9xtls\w9xtls.dll", "$env:GITHUB_WORKSPACE\w9xtls\LICENSE-*.txt" $rel
+          Copy-Item "$env:GITHUB_WORKSPACE\w9xtls\w9xtls.dll" $out
 
       - name: Save incremental build cache
         if: always()
