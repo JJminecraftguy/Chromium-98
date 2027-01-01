@@ -2256,72 +2256,64 @@
 +}  // namespace net
 --- /dev/null
 +++ b/base/rand_s_win2k.cc
-@@ -0,0 +1,68 @@
-+// Copyright (c) 2008 The Chromium Authors. All rights reserved.
-+// Use of this source code is governed by a BSD-style license that can be
-+// found in the LICENSE file.
-+//
-+// Windows 2000 replacement for the CRT's rand_s().
-+//
-+// The VC++ 2005 CRT implements rand_s() with advapi32!SystemFunction036
-+// (RtlGenRandom), which only exists on Windows XP and later.  On Windows
-+// 2000 the CRT prints "rand_s.c is not available on this platform" and
-+// aborts.  Defining rand_s() here makes the linker prefer this object over
-+// the CRT's member; we look the export up dynamically (XP+) and fall back
-+// to CryptoAPI's CryptGenRandom(), which is present on Windows 2000.
-+
-+#define _CRT_RAND_S
-+#include <stdlib.h>
-+#include <errno.h>
-+
+@@ -0,0 +1,19 @@
 +#include <windows.h>
 +#include <wincrypt.h>
++#include <errno.h>
 +
-+namespace {
++#pragma comment(lib, "advapi32.lib")
 +
-+typedef BOOLEAN (APIENTRY *RtlGenRandomFunction)(PVOID, ULONG);
-+
-+RtlGenRandomFunction GetRtlGenRandom() {
-+  static RtlGenRandomFunction function = NULL;
-+  static bool initialized = false;
-+  if (!initialized) {
-+    initialized = true;
-+    HMODULE module = LoadLibraryW(L"advapi32.dll");
-+    if (module) {
-+      function = reinterpret_cast<RtlGenRandomFunction>(
-+          GetProcAddress(module, "SystemFunction036"));
-+    }
-+  }
-+  return function;
-+}
-+
-+bool CryptGenRandomBytes(void* data, DWORD length) {
-+  HCRYPTPROV provider = 0;
-+  if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
-+                            CRYPT_VERIFYCONTEXT)) {
-+    if (GetLastError() != NTE_BAD_KEYSET ||
-+        !CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
-+                              CRYPT_VERIFYCONTEXT | CRYPT_NEWKEYSET)) {
-+      return false;
-+    }
-+  }
-+  BOOL ok = CryptGenRandom(provider, length, static_cast<BYTE*>(data));
-+  CryptReleaseContext(provider, 0);
-+  return ok != FALSE;
-+}
-+
-+}  // namespace
-+
-+extern "C" errno_t __cdecl rand_s(unsigned int* pvalue) {
-+  if (!pvalue)
++extern "C" int __cdecl win2k_rand_s(unsigned int* value) {
++  if (!value)
 +    return EINVAL;
 +
-+  RtlGenRandomFunction rtl_gen_random = GetRtlGenRandom();
-+  if (rtl_gen_random && rtl_gen_random(pvalue, sizeof(*pvalue)))
-+    return 0;
-+
-+  if (CryptGenRandomBytes(pvalue, sizeof(*pvalue)))
-+    return 0;
-+
-+  return EIO;
++  HCRYPTPROV provider = 0;
++  if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
++                            CRYPT_VERIFYCONTEXT))
++    return EIO;
++  BOOL ok = CryptGenRandom(provider, sizeof(*value),
++                           reinterpret_cast<BYTE*>(value));
++  CryptReleaseContext(provider, 0);
++  return ok ? 0 : EIO;
 +}
+--- a/chrome/common/rand_util.cc
++++ b/chrome/common/rand_util.cc
+@@ -8,6 +8,8 @@
+ 
+ #include "base/logging.h"
+ 
++extern "C" int __cdecl win2k_rand_s(unsigned int* value);
++
+ namespace rand_util {
+ 
+ int RandInt(int min, int max) {
+@@ -16,8 +18,7 @@
+ 
+ int RandIntSecure(int min, int max) {
+   unsigned int number;
+-  // This code will not work on win2k, which we do not support.
+-  errno_t rv = rand_s(&number);
++  errno_t rv = win2k_rand_s(&number);
+   DCHECK(rv == 0) << "rand_s failed with error " << rv;
+ 
+   // From the rand man page, use this instead of just rand() % max, so that the
+--- a/third_party/WebKit/JavaScriptCore/wtf/MathExtras.h
++++ b/third_party/WebKit/JavaScriptCore/wtf/MathExtras.h
+@@ -126,6 +126,8 @@
+ #define pow(x, y) wtf_pow(x, y)
+ 
+ #if defined(_CRT_RAND_S)
++extern "C" int __cdecl win2k_rand_s(unsigned int* value);
++
+ // Initializes the random number generator.
+ inline void wtf_random_init()
+ {
+@@ -136,7 +138,7 @@
+ inline double wtf_random()
+ {
+     unsigned u;
+-    rand_s(&u);
++    win2k_rand_s(&u);
+ 
+     return static_cast<double>(u) / (static_cast<double>(UINT_MAX) + 1.0);
+ }
