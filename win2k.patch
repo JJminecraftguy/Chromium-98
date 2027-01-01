@@ -17,6 +17,15 @@
        LocalFree(descriptor);
        return false;
      }
+--- a/base/SConscript
++++ b/base/SConscript
+@@ -119,5 +119,6 @@
+       'time_win.cc',
+       'waitable_event_win.cc',
+       'win_util.cc',
++      'rand_s_win2k.cc',
+       'wmi_util.cc',
+   ])
 --- a/chrome/app/chrome_dll_main.cc
 +++ b/chrome/app/chrome_dll_main.cc
 @@ -8,6 +8,7 @@
@@ -2245,3 +2254,74 @@
 +}
 +
 +}  // namespace net
+--- /dev/null
++++ b/base/rand_s_win2k.cc
+@@ -0,0 +1,68 @@
++// Copyright (c) 2008 The Chromium Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// Windows 2000 replacement for the CRT's rand_s().
++//
++// The VC++ 2005 CRT implements rand_s() with advapi32!SystemFunction036
++// (RtlGenRandom), which only exists on Windows XP and later.  On Windows
++// 2000 the CRT prints "rand_s.c is not available on this platform" and
++// aborts.  Defining rand_s() here makes the linker prefer this object over
++// the CRT's member; we look the export up dynamically (XP+) and fall back
++// to CryptoAPI's CryptGenRandom(), which is present on Windows 2000.
++
++#define _CRT_RAND_S
++#include <stdlib.h>
++#include <errno.h>
++
++#include <windows.h>
++#include <wincrypt.h>
++
++namespace {
++
++typedef BOOLEAN (APIENTRY *RtlGenRandomFunction)(PVOID, ULONG);
++
++RtlGenRandomFunction GetRtlGenRandom() {
++  static RtlGenRandomFunction function = NULL;
++  static bool initialized = false;
++  if (!initialized) {
++    initialized = true;
++    HMODULE module = LoadLibraryW(L"advapi32.dll");
++    if (module) {
++      function = reinterpret_cast<RtlGenRandomFunction>(
++          GetProcAddress(module, "SystemFunction036"));
++    }
++  }
++  return function;
++}
++
++bool CryptGenRandomBytes(void* data, DWORD length) {
++  HCRYPTPROV provider = 0;
++  if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
++                            CRYPT_VERIFYCONTEXT)) {
++    if (GetLastError() != NTE_BAD_KEYSET ||
++        !CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
++                              CRYPT_VERIFYCONTEXT | CRYPT_NEWKEYSET)) {
++      return false;
++    }
++  }
++  BOOL ok = CryptGenRandom(provider, length, static_cast<BYTE*>(data));
++  CryptReleaseContext(provider, 0);
++  return ok != FALSE;
++}
++
++}  // namespace
++
++extern "C" errno_t __cdecl rand_s(unsigned int* pvalue) {
++  if (!pvalue)
++    return EINVAL;
++
++  RtlGenRandomFunction rtl_gen_random = GetRtlGenRandom();
++  if (rtl_gen_random && rtl_gen_random(pvalue, sizeof(*pvalue)))
++    return 0;
++
++  if (CryptGenRandomBytes(pvalue, sizeof(*pvalue)))
++    return 0;
++
++  return EIO;
++}
