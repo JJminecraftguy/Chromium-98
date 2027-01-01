@@ -1,0 +1,2247 @@
+--- a/base/win_util.cc
++++ b/base/win_util.cc
+@@ -10,6 +10,7 @@
+ #include "base/registry.h"
+ #include "base/scoped_handle.h"
+ #include "base/string_util.h"
++#include "base/win2k_compat.h"
+ #include <legacy_sdk_compat.h>
+ 
+ namespace win_util {
+@@ -97,7 +98,7 @@
+     }
+     memcpy(sid, token_user->User.Sid, size_sid);
+   } else {
+-    if (!CreateWellKnownSid(known_sid , NULL, sid, &size_sid)) {
++    if (!win2k::CreateWellKnownSid(known_sid, NULL, sid, &size_sid)) {
+       LocalFree(descriptor);
+       return false;
+     }
+--- a/chrome/app/chrome_dll_main.cc
++++ b/chrome/app/chrome_dll_main.cc
+@@ -8,6 +8,7 @@
+ #include <new.h>
+ 
+ #include "base/at_exit.h"
++#include "base/win2k_compat.h"
+ #include "base/command_line.h"
+ #include "base/icu_util.h"
+ #include "base/message_loop.h"
+@@ -146,7 +147,7 @@
+   if (use_lfh) {
+     void* crt_heap = reinterpret_cast<void*>(_get_heap_handle());
+     ULONG enable_lfh = 2;
+-    HeapSetInformation(crt_heap, HeapCompatibilityInformation,
++    win2k::SetHeapInformation(crt_heap, HeapCompatibilityInformation,
+                        &enable_lfh, sizeof(enable_lfh));
+   }
+ 
+--- a/chrome/common/ipc_channel.cc
++++ b/chrome/common/ipc_channel.cc
+@@ -121,6 +121,17 @@
+                              BUF_SIZE,  // input buffer size (XXX tune)
+                              5000,      // timeout in milliseconds (XXX tune)
+                              &security_attributes);
++    if (pipe_ == INVALID_HANDLE_VALUE &&
++        GetLastError() == ERROR_INVALID_PARAMETER) {
++      pipe_ = CreateNamedPipeW(pipe_name.c_str(),
++                               PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
++                               PIPE_TYPE_BYTE | PIPE_READMODE_BYTE,
++                               1,         // number of pipe instances
++                               BUF_SIZE,  // output buffer size (XXX tune)
++                               BUF_SIZE,  // input buffer size (XXX tune)
++                               5000,      // timeout in milliseconds (XXX tune)
++                               &security_attributes);
++    }
+     LocalFree(security_attributes.lpSecurityDescriptor);
+   } else {
+     pipe_ = CreateFileW(pipe_name.c_str(),
+--- a/chrome/SConscript
++++ b/chrome/SConscript
+@@ -143,7 +143,6 @@
+         '/DELAYLOAD:"psapi.dll"',
+         '/DELAYLOAD:"urlmon.dll"',
+         '/DELAYLOAD:"uxtheme.dll"',
+-        '/DELAYLOAD:"winhttp.dll"',
+         '/DELAYLOAD:"wininet.dll"',
+         '/DELAYLOAD:"winspool.drv"',
+         '/DELAYLOAD:"ws2_32.dll"',
+--- a/net/http/http_transaction_winhttp.cc
++++ b/net/http/http_transaction_winhttp.cc
+@@ -31,6 +31,26 @@
+ 
+ namespace net {
+ 
++#if defined(OS_WIN)
++void ProxyInfo::Apply(HINTERNET request_handle) {
++  WINHTTP_PROXY_INFO pi;
++  std::wstring proxy;  // We need to declare this variable here because
++                       // lpszProxy needs to be valid in WinHttpSetOption.
++  if (is_direct()) {
++    pi.dwAccessType = WINHTTP_ACCESS_TYPE_NO_PROXY;
++    pi.lpszProxy = WINHTTP_NO_PROXY_NAME;
++    pi.lpszProxyBypass = WINHTTP_NO_PROXY_BYPASS;
++  } else {
++    proxy = ASCIIToWide(proxy_list_.Get());
++    pi.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
++    pi.lpszProxy = const_cast<LPWSTR>(proxy.c_str());
++    // NOTE: Specifying a bypass list here would serve no purpose.
++    pi.lpszProxyBypass = WINHTTP_NO_PROXY_BYPASS;
++  }
++  WinHttpSetOption(request_handle, WINHTTP_OPTION_PROXY, &pi, sizeof(pi));
++}
++#endif
++
+ static int TranslateOSError(DWORD error) {
+   switch (error) {
+     case ERROR_SUCCESS:
+--- a/net/http/http_network_transaction.cc
++++ b/net/http/http_network_transaction.cc
+@@ -5,20 +5,23 @@
+ #include "net/http/http_network_transaction.h"
+ 
+ #include "base/string_util.h"
++#include "net/base/base64.h"
+ #include "net/base/client_socket_factory.h"
+ #include "net/base/host_resolver.h"
+ #include "net/base/load_flags.h"
+ #include "net/base/ssl_client_socket.h"
+ #include "net/base/upload_data_stream.h"
++#include "net/http/http_auth_util.h"
+ #include "net/http/http_chunked_decoder.h"
+ #include "net/http/http_network_session.h"
+ #include "net/http/http_request_info.h"
+ #include "net/http/http_util.h"
+ 
++#include <wincrypt.h>
++
+ // TODO(darin):
+-//  - authentication
+-//  - proxies (need to call ReconsiderProxyAfterError and handle SSL tunnel)
+-//  - ssl
++//  - NTLM and Negotiate authentication
++//  - proxy fallback (ReconsiderProxyAfterError)
+ //  - http/0.9
+ //  - header line continuations (i.e., lines that start with LWS)
+ //  - tolerate some junk (up to 4 bytes) in front of the HTTP/1.x status line
+@@ -69,14 +72,35 @@
+ 
+ int HttpNetworkTransaction::RestartIgnoringLastError(
+     CompletionCallback* callback) {
+-  return ERR_FAILED;  // TODO(darin): implement me!
++  if (!connection_.is_initialized() || !connection_.socket())
++    return ERR_FAILED;
++
++  next_state_ = using_tunnel_ ? STATE_SSL_CONNECT_OVER_TUNNEL_COMPLETE :
++                                STATE_CONNECT_COMPLETE;
++  int rv = connection_.socket()->ReconnectIgnoringLastError(&io_callback_);
++  if (rv != ERR_IO_PENDING)
++    rv = DoLoop(rv);
++  if (rv == ERR_IO_PENDING)
++    user_callback_ = callback;
++  return rv;
+ }
+ 
+ int HttpNetworkTransaction::RestartWithAuth(
+     const std::wstring& username,
+     const std::wstring& password,
+     CompletionCallback* callback) {
+-  return ERR_FAILED;  // TODO(darin): implement me!
++  if (!response_.headers)
++    return ERR_FAILED;
++
++  int target = response_.headers->response_code() == 407 ?
++      AUTH_PROXY : AUTH_SERVER;
++  SetCredentials(target, WideToUTF8(username), WideToUTF8(password));
++  ResetForRestart();
++  next_state_ = STATE_INIT_CONNECTION;
++  int rv = DoLoop(OK);
++  if (rv == ERR_IO_PENDING)
++    user_callback_ = callback;
++  return rv;
+ }
+ 
+ int HttpNetworkTransaction::Read(char* buf, int buf_len,
+@@ -164,6 +188,13 @@
+     request_headers_ += "Proxy-";
+   request_headers_ += "Connection: keep-alive\r\n";
+ 
++  request_headers_ +=
++      AuthorizationHeader(AUTH_SERVER, request_->method, path);
++  if (using_proxy_) {
++    request_headers_ +=
++        AuthorizationHeader(AUTH_PROXY, request_->method, path);
++  }
++
+   if (!request_->user_agent.empty())
+     request_headers_ += "User-Agent: " + request_->user_agent + "\r\n";
+ 
+@@ -222,8 +253,8 @@
+   if (!request_->user_agent.empty())
+     request_headers_ += "User-Agent: " + request_->user_agent + "\r\n";
+ 
+-  // TODO(wtc): Add the Proxy-Authorization header, if necessary, to handle
+-  // proxy authentication.
++  request_headers_ += AuthorizationHeader(
++      AUTH_PROXY, "CONNECT", request_->url.host() + ":" + port);
+ 
+   request_headers_ += "\r\n";
+ }
+@@ -411,8 +442,7 @@
+     // before claiming a proxy server configuration.
+     t.GetNext();
+     host = t.token();
+-    t.GetNext();
+-    port = static_cast<int>(StringToInt64(t.token()));
++    port = t.GetNext() ? static_cast<int>(StringToInt64(t.token())) : 80;
+   } else {
+     // Direct connection
+     host = request_->url.host();
+@@ -452,6 +482,8 @@
+ }
+ 
+ int HttpNetworkTransaction::DoConnectComplete(int result) {
++  if (IsCertificateError(result))
++    result = HandleCertificateError(result);
+   if (result == OK) {
+     if (using_tunnel_) {
+       next_state_ = STATE_WRITE_TUNNEL_REQUEST;
+@@ -507,7 +539,9 @@
+     next_state_ = STATE_READ_TUNNEL_RESPONSE;  // Read more.
+     return OK;
+   }
+-  if (eoh != header_buf_len_) {
++  scoped_refptr<HttpResponseHeaders> status = new HttpResponseHeaders(
++      HttpUtil::AssembleRawHeaders(header_buf_.get(), eoh));
++  if (eoh != header_buf_len_ && status->response_code() != 407) {
+     // The proxy sent extraneous data after the headers.
+     return ERR_TUNNEL_CONNECTION_FAILED;
+   }
+@@ -526,6 +560,8 @@
+ }
+ 
+ int HttpNetworkTransaction::DoSSLConnectOverTunnelComplete(int result) {
++  if (IsCertificateError(result))
++    result = HandleCertificateError(result);
+   if (result == OK)
+     next_state_ = STATE_WRITE_HEADERS;
+   return result;
+@@ -598,6 +634,9 @@
+   if (result < 0)
+     return HandleIOError(result);
+ 
++  if (result == 0 && header_buf_len_ == 0 && reused_socket_)
++    return HandleIOError(ERR_CONNECTION_CLOSED);
++
+   // Record our best estimate of the 'response time' as the time when we read
+   // the first bytes of the response headers.
+   if (header_buf_len_ == 0)
+@@ -727,7 +766,29 @@
+   // constructor makes up an "HTTP/1.0 200 OK" status line if it is missing.
+   scoped_refptr<HttpResponseHeaders> headers = new HttpResponseHeaders(
+       HttpUtil::AssembleRawHeaders(header_buf_.get(), header_buf_len_));
+-  // TODO(wtc): Handle 407 proxy authentication challenge.
++  if (headers->response_code() == 407) {
++    std::string raw("HTTP/1.1 407 Proxy Authentication Required");
++    raw.push_back('\0');
++    std::string value;
++    void* iter = NULL;
++    while (headers->EnumerateHeader(&iter, "Proxy-Authenticate", &value)) {
++      raw += "Proxy-Authenticate: " + value;
++      raw.push_back('\0');
++    }
++    raw.push_back('\0');
++    scoped_refptr<HttpResponseHeaders> safe = new HttpResponseHeaders(raw);
++    connection_.set_socket(NULL);
++    connection_.Reset();
++    header_buf_len_ = 0;
++    if (HandleAuthChallenge(safe, AUTH_PROXY)) {
++      ResetForRestart();
++      next_state_ = STATE_INIT_CONNECTION;
++      return OK;
++    }
++    response_.headers = safe;
++    content_length_ = 0;
++    return OK;
++  }
+   if (headers->response_code() != 200)
+     return ERR_TUNNEL_CONNECTION_FAILED;
+ 
+@@ -790,9 +851,165 @@
+     ssl_socket->GetSSLInfo(&response_.ssl_info);
+   }
+ 
++  if (request_->method == "HEAD") {
++    chunked_decoder_.reset();
++    content_length_ = 0;
++  }
++
++  int code = response_.headers->response_code();
++  if (code == 401 || (code == 407 && using_proxy_)) {
++    int target = code == 407 ? AUTH_PROXY : AUTH_SERVER;
++    if (HandleAuthChallenge(response_.headers, target)) {
++      ResetForRestart();
++      next_state_ = STATE_INIT_CONNECTION;
++      return OK;
++    }
++  }
++
++  if (content_length_ == 0) {
++    if (!response_.headers->IsKeepAlive() ||
++        header_buf_body_offset_ != header_buf_len_)
++      connection_.set_socket(NULL);
++    connection_.Reset();
++  }
++
+   return OK;
+ }
+ 
++void HttpNetworkTransaction::ResetForRestart() {
++  if (connection_.is_initialized()) {
++    connection_.set_socket(NULL);
++    connection_.Reset();
++  }
++  header_buf_.reset();
++  header_buf_capacity_ = 0;
++  header_buf_len_ = 0;
++  header_buf_body_offset_ = -1;
++  content_length_ = -1;
++  content_read_ = 0;
++  chunked_decoder_.reset();
++  request_headers_.clear();
++  request_headers_bytes_sent_ = 0;
++  request_body_stream_.reset();
++  response_ = HttpResponseInfo();
++}
++
++int HttpNetworkTransaction::HandleCertificateError(int result) {
++  SSLClientSocket* ssl_socket =
++      reinterpret_cast<SSLClientSocket*>(connection_.socket());
++  ssl_socket->GetSSLInfo(&response_.ssl_info);
++
++  int allowed = 0;
++  if (request_->load_flags & LOAD_IGNORE_CERT_COMMON_NAME_INVALID)
++    allowed |= CERT_STATUS_COMMON_NAME_INVALID;
++  if (request_->load_flags & LOAD_IGNORE_CERT_DATE_INVALID)
++    allowed |= CERT_STATUS_DATE_INVALID;
++  if (request_->load_flags & LOAD_IGNORE_CERT_AUTHORITY_INVALID)
++    allowed |= CERT_STATUS_AUTHORITY_INVALID;
++
++  int status = response_.ssl_info.cert_status;
++  if (status && !(status & ~allowed))
++    return ssl_socket->ReconnectIgnoringLastError(&io_callback_);
++  return result;
++}
++
++std::string HttpNetworkTransaction::AuthKey(int target) const {
++  if (target == AUTH_PROXY)
++    return "proxy:" + proxy_info_.proxy_server();
++  return "server:" + request_->url.GetOrigin().spec();
++}
++
++void HttpNetworkTransaction::SetCredentials(int target,
++                                            const std::string& user,
++                                            const std::string& password) {
++  Auth& auth = auth_[target];
++  auth.user = user;
++  auth.password = password;
++  auth.have_credentials = true;
++  auth.tried = true;
++
++  AuthData* data = new AuthData();
++  data->state = AUTH_STATE_HAVE_AUTH;
++  data->username = UTF8ToWide(user);
++  data->password = UTF8ToWide(password);
++  session_->auth_cache()->Add(AuthKey(target), data);
++}
++
++bool HttpNetworkTransaction::HandleAuthChallenge(HttpResponseHeaders* headers,
++                                                 int target) {
++  const char* name =
++      target == AUTH_PROXY ? "Proxy-Authenticate" : "WWW-Authenticate";
++  Auth& auth = auth_[target];
++  std::string scheme;
++  AuthParams params;
++  std::string value;
++  void* iter = NULL;
++  while (headers->EnumerateHeader(&iter, name, &value)) {
++    AuthParams parsed;
++    std::string found = ParseAuthChallenge(value, &parsed);
++    if (found == "digest" || (found == "basic" && scheme != "digest")) {
++      scheme = found;
++      params = parsed;
++    }
++  }
++  auth.scheme = scheme;
++  auth.params = params;
++
++  if (!scheme.empty() && !auth.tried) {
++    AuthData* cached = session_->auth_cache()->Lookup(AuthKey(target));
++    if (cached && cached->state == AUTH_STATE_HAVE_AUTH) {
++      SetCredentials(target, WideToUTF8(cached->username),
++                     WideToUTF8(cached->password));
++      return true;
++    }
++    if (target == AUTH_SERVER && request_->url.has_username()) {
++      SetCredentials(target, request_->url.username(),
++                     request_->url.password());
++      return true;
++    }
++  }
++
++  AuthChallengeInfo* info = new AuthChallengeInfo;
++  info->is_proxy = target == AUTH_PROXY;
++  info->host = ASCIIToWide(info->is_proxy ? proxy_info_.proxy_server() :
++                                            request_->url.host());
++  info->scheme = ASCIIToWide(scheme);
++  info->realm = UTF8ToWide(params["realm"]);
++  response_.auth_challenge = info;
++  return false;
++}
++
++std::string HttpNetworkTransaction::AuthorizationHeader(
++    int target, const std::string& method, const std::string& uri) {
++  Auth& auth = auth_[target];
++  if (!auth.have_credentials)
++    return std::string();
++
++  std::string value;
++  if (auth.scheme == "basic") {
++    std::string encoded;
++    if (!Base64Encode(auth.user + ":" + auth.password, &encoded))
++      return std::string();
++    value = "Basic " + encoded;
++  } else if (auth.scheme == "digest") {
++    unsigned char random[8] = {0};
++    HCRYPTPROV provider = 0;
++    if (!CryptAcquireContextW(&provider, NULL, NULL, PROV_RSA_FULL,
++                              CRYPT_VERIFYCONTEXT))
++      return std::string();
++    CryptGenRandom(provider, sizeof(random), random);
++    CryptReleaseContext(provider, 0);
++    std::string cnonce = MD5String(std::string(
++        reinterpret_cast<char*>(random), sizeof(random))).substr(0, 16);
++    value = DigestAuthorization(auth.params, auth.user, auth.password, method,
++                                uri, cnonce);
++  } else {
++    return std::string();
++  }
++  return (target == AUTH_PROXY ? "Proxy-Authorization: " :
++                                 "Authorization: ") + value + "\r\n";
++}
++
+ // This method determines whether it is safe to resend the request after an
+ // IO error.  It can only be called in response to request header or body
+ // write errors or response header read errors.  It should not be used in
+--- a/net/http/http_network_transaction.h
++++ b/net/http/http_network_transaction.h
+@@ -5,6 +5,9 @@
+ #ifndef NET_HTTP_HTTP_NETWORK_TRANSACTION_H_
+ #define NET_HTTP_HTTP_NETWORK_TRANSACTION_H_
+ 
++#include <map>
++#include <string>
++
+ #include <string>
+ 
+ #include "base/ref_counted.h"
+@@ -18,6 +21,7 @@
+ namespace net {
+ 
+ class ClientSocketFactory;
++class HttpResponseHeaders;
+ class HostResolver;
+ class HttpChunkedDecoder;
+ class HttpNetworkSession;
+@@ -45,6 +49,14 @@
+   ~HttpNetworkTransaction();
+   void BuildRequestHeaders();
+   void BuildTunnelRequest();
++  void ResetForRestart();
++  int HandleCertificateError(int result);
++  bool HandleAuthChallenge(HttpResponseHeaders* headers, int target);
++  void SetCredentials(int target, const std::string& user,
++                      const std::string& password);
++  std::string AuthorizationHeader(int target, const std::string& method,
++                                  const std::string& uri);
++  std::string AuthKey(int target) const;
+   void DoCallback(int result);
+   void OnIOComplete(int result);
+ 
+@@ -117,6 +129,18 @@
+   bool using_proxy_;   // True if using a proxy for HTTP (not HTTPS)
+   bool using_tunnel_;  // True if using a tunnel for HTTPS
+ 
++  enum { AUTH_SERVER = 0, AUTH_PROXY = 1, AUTH_TARGETS = 2 };
++  struct Auth {
++    Auth() : have_credentials(false), tried(false) {}
++    std::string scheme;
++    std::map<std::string, std::string> params;
++    std::string user;
++    std::string password;
++    bool have_credentials;
++    bool tried;
++  };
++  Auth auth_[AUTH_TARGETS];
++
+   std::string request_headers_;
+   size_t request_headers_bytes_sent_;
+   scoped_ptr<UploadDataStream> request_body_stream_;
+--- a/net/http/http_network_layer.cc
++++ b/net/http/http_network_layer.cc
+@@ -9,10 +9,7 @@
+ #include "net/http/http_network_session.h"
+ #include "net/http/http_network_transaction.h"
+ #include "net/proxy/proxy_resolver_fixed.h"
+-#if defined(OS_WIN)
+-#include "net/http/http_transaction_winhttp.h"
+-#include "net/proxy/proxy_resolver_winhttp.h"
+-#endif
++#include "net/proxy/proxy_resolver_win.h"
+ 
+ namespace net {
+ 
+@@ -26,11 +23,6 @@
+ // static
+ HttpTransactionFactory* HttpNetworkLayer::CreateFactory(
+     const ProxyInfo* pi) {
+-#if defined(OS_WIN)
+-  if (use_winhttp_)
+-    return new HttpTransactionWinHttp::Factory(pi);
+-#endif
+-
+   return new HttpNetworkLayer(pi);
+ }
+ 
+@@ -50,7 +42,7 @@
+     proxy_resolver = new ProxyResolverFixed(*pi);
+   } else {
+ #if defined(OS_WIN)
+-    proxy_resolver = new ProxyResolverWinHttp();
++    proxy_resolver = new ProxyResolverWin();
+ #else
+     NOTIMPLEMENTED();
+     proxy_resolver = NULL;
+--- a/net/SConscript
++++ b/net/SConscript
+@@ -98,6 +98,7 @@
+       'http/http_transaction_winhttp.cc',
+       'http/winhttp_request_throttle.cc',
+       'proxy/proxy_resolver_fixed.cc',
++      'proxy/proxy_resolver_win.cc',
+       'proxy/proxy_resolver_winhttp.cc',
+       'proxy/proxy_service.cc',
+       'url_request/url_request_file_dir_job.cc',
+--- a/net/base/host_resolver.cc
++++ b/net/base/host_resolver.cc
+@@ -30,6 +30,10 @@
+   hints.ai_socktype = SOCK_STREAM;
+ 
+   int err = getaddrinfo(host.c_str(), port.c_str(), &hints, results);
++  if (err == EAI_BADFLAGS) {
++    hints.ai_flags = 0;
++    err = getaddrinfo(host.c_str(), port.c_str(), &hints, results);
++  }
+   return err ? ERR_NAME_NOT_RESOLVED : OK;
+ }
+ 
+--- a/net/base/ssl_client_socket.cc
++++ b/net/base/ssl_client_socket.cc
+@@ -4,28 +4,133 @@
+ 
+ #include "net/base/ssl_client_socket.h"
+ 
+-#include <schnlsp.h>
++#include "net/base/ssl_client_socket.h"
++
++#include <winsock2.h>
++#include <windows.h>
++#include <wincrypt.h>
++#include <wchar.h>
+ 
++#include "base/logging.h"
+ #include "base/singleton.h"
+-#include "base/string_util.h"
++#include "net/base/cert_status_flags.h"
+ #include "net/base/net_errors.h"
+ #include "net/base/ssl_info.h"
+ 
+-#pragma comment(lib, "secur32.lib")
++#pragma comment(lib, "crypt32.lib")
++
++struct w9xtls_ctx;
+ 
+ namespace net {
+ 
+-//-----------------------------------------------------------------------------
++namespace {
+ 
+-// Size of recv_buffer_
+-//
+-// Ciphertext is decrypted one SSL record at a time, so recv_buffer_ needs to
+-// have room for a full SSL record, with the header and trailer.  Here is the
+-// breakdown of the size:
+-//   5: SSL record header
+-//   16K: SSL record maximum size
+-//   64: >= SSL record trailer (16 or 20 have been observed)
+-static const int kRecvBufferSize = (5 + 16*1024 + 64);
++enum { W9XM_DATE = 1, W9XM_AUTHORITY = 2, W9XM_NAME = 4, W9XM_INVALID = 8 };
++
++class Win9XTLS {
++ public:
++  typedef int (__stdcall* GlobalInit)(const char*);
++  typedef w9xtls_ctx* (__stdcall* ContextNew)(const void*);
++  typedef int (__stdcall* AddCertificate)(w9xtls_ctx*, const unsigned char*,
++                                          size_t);
++  typedef int (__stdcall* AddLocalCertificates)(w9xtls_ctx*);
++  typedef w9xm* (__stdcall* New)(w9xtls_ctx*, const char*);
++  typedef void (__stdcall* Free)(w9xm*);
++  typedef int (__stdcall* Input)(w9xm*, const void*, int);
++  typedef int (__stdcall* Output)(w9xm*, void*, int);
++  typedef int (__stdcall* Query)(w9xm*);
++
++  Win9XTLS() : context(NULL) {
++    wchar_t path[MAX_PATH + 16];
++    DWORD length = GetModuleFileNameW(NULL, path, MAX_PATH);
++    while (length > 0 && path[length - 1] != L'\\')
++      --length;
++    wcscpy_s(path + length, MAX_PATH + 16 - length, L"w9xtls.dll");
++    module_ = LoadLibraryW(path);
++
++    GlobalInit global_init = NULL;
++    ContextNew context_new = NULL;
++    bool ok = module_ != NULL;
++    ok = ok && Load(&global_init, "w9xtls_global_init");
++    ok = ok && Load(&context_new, "w9xtls_ctx_new");
++    ok = ok && Load(&add_certificate_, "w9xtls_ctx_add_ca_der");
++    ok = ok && Load(&add_local_, "w9xtls_ctx_add_local_cas");
++    ok = ok && Load(&create, "w9xtls_mem_new");
++    ok = ok && Load(&destroy, "w9xtls_mem_free");
++    ok = ok && Load(&feed, "w9xtls_mem_feed");
++    ok = ok && Load(&drain, "w9xtls_mem_drain");
++    ok = ok && Load(&handshake, "w9xtls_mem_handshake");
++    ok = ok && Load(&read, "w9xtls_mem_read");
++    ok = ok && Load(&write, "w9xtls_mem_write");
++    ok = ok && Load(&cert_errors, "w9xtls_mem_cert_errors");
++    ok = ok && Load(&security_bits, "w9xtls_mem_security_bits");
++    ok = ok && Load(&peer_der, "w9xtls_mem_peer_der");
++    ok = ok && Load(&pending, "w9xtls_mem_pending");
++    if (!ok || global_init(NULL) != 0) {
++      LOG(ERROR) << "w9xtls.dll is missing or could not start";
++      return;
++    }
++    context = context_new(NULL);
++    if (!context)
++      return;
++    add_local_(context);
++    if (LOBYTE(LOWORD(GetVersion())) >= 6)
++      LoadWindowsRoots();
++  }
++
++  w9xtls_ctx* context;
++  New create;
++  Free destroy;
++  Input feed;
++  Output drain;
++  Query handshake;
++  Output read;
++  Input write;
++  Query cert_errors;
++  Query security_bits;
++  Output peer_der;
++  Query pending;
++
++ private:
++  template <typename Function>
++  bool Load(Function* function, const char* name) {
++    *function = reinterpret_cast<Function>(GetProcAddress(module_, name));
++    return *function != NULL;
++  }
++
++  void LoadWindowsRoots() {
++    HCERTSTORE roots = CertOpenSystemStoreW(NULL, L"ROOT");
++    if (!roots)
++      return;
++    PCCERT_CONTEXT entry = NULL;
++    while ((entry = CertEnumCertificatesInStore(roots, entry)) != NULL)
++      add_certificate_(context, entry->pbCertEncoded, entry->cbCertEncoded);
++    CertCloseStore(roots, 0);
++  }
++
++  HMODULE module_;
++  AddCertificate add_certificate_;
++  AddLocalCertificates add_local_;
++};
++
++Win9XTLS* GetTLS() {
++  return Singleton<Win9XTLS>::get();
++}
++
++int CertStatusFromErrors(int errors) {
++  int status = 0;
++  if (errors & W9XM_DATE)
++    status |= CERT_STATUS_DATE_INVALID;
++  if (errors & W9XM_AUTHORITY)
++    status |= CERT_STATUS_AUTHORITY_INVALID;
++  if (errors & W9XM_NAME)
++    status |= CERT_STATUS_COMMON_NAME_INVALID;
++  if (errors & W9XM_INVALID)
++    status |= CERT_STATUS_INVALID;
++  return status;
++}
++
++}  // namespace
+ 
+ SSLClientSocket::SSLClientSocket(ClientSocket* transport_socket,
+                                  const std::string& hostname)
+@@ -34,21 +139,20 @@
+       transport_(transport_socket),
+       hostname_(hostname),
+       user_callback_(NULL),
++      ssl_(NULL),
++      op_(OP_NONE),
++      transport_state_(IDLE),
+       user_buf_(NULL),
+       user_buf_len_(0),
+-      next_state_(STATE_NONE),
+-      payload_send_buffer_len_(0),
+-      bytes_sent_(0),
+-      decrypted_ptr_(NULL),
+-      bytes_decrypted_(0),
+-      received_ptr_(NULL),
+-      bytes_received_(0),
++      op_done_(false),
++      op_result_(OK),
++      transport_eof_(false),
++      send_size_(0),
++      send_offset_(0),
+       completed_handshake_(false),
+-      ignore_ok_result_(false) {
+-  memset(&stream_sizes_, 0, sizeof(stream_sizes_));
+-  memset(&send_buffer_, 0, sizeof(send_buffer_));
+-  memset(&creds_, 0, sizeof(creds_));
+-  memset(&ctxt_, 0, sizeof(ctxt_));
++      cert_status_(0) {
++  if (hostname_.size() > 2 && hostname_[0] == '[')
++    hostname_ = hostname_.substr(1, hostname_.size() - 2);
+ }
+ 
+ SSLClientSocket::~SSLClientSocket() {
+@@ -56,42 +160,33 @@
+ }
+ 
+ int SSLClientSocket::Connect(CompletionCallback* callback) {
+-  DCHECK(transport_.get());
+-  DCHECK(next_state_ == STATE_NONE);
+-  DCHECK(!user_callback_);
+-
+-  next_state_ = STATE_CONNECT;
+-  int rv = DoLoop(OK);
+-  if (rv == ERR_IO_PENDING)
++  DCHECK(op_ == OP_NONE);
++  op_ = OP_CONNECT;
++  int result = transport_->Connect(&io_callback_);
++  if (result != ERR_IO_PENDING)
++    result = DoLoop(result);
++  if (result == ERR_IO_PENDING)
+     user_callback_ = callback;
+-  return rv;
++  return result;
+ }
+ 
+ int SSLClientSocket::ReconnectIgnoringLastError(CompletionCallback* callback) {
+-  // TODO(darin): implement me!
+-  return ERR_FAILED;
++  return completed_handshake_ ? OK : ERR_FAILED;
+ }
+ 
+ void SSLClientSocket::Disconnect() {
+-  // TODO(wtc): Send SSL close_notify alert.
+-  completed_handshake_ = false;
+   transport_->Disconnect();
+-
+-  if (send_buffer_.pvBuffer) {
+-    FreeContextBuffer(send_buffer_.pvBuffer);
+-    memset(&send_buffer_, 0, sizeof(send_buffer_));
+-  }
+-  if (creds_.dwLower || creds_.dwUpper) {
+-    FreeCredentialsHandle(&creds_);
+-    memset(&creds_, 0, sizeof(creds_));
+-  }
+-  if (ctxt_.dwLower || ctxt_.dwUpper) {
+-    DeleteSecurityContext(&ctxt_);
+-    memset(&ctxt_, 0, sizeof(ctxt_));
+-  }
+-  // TODO(wtc): reset more members?
+-  bytes_decrypted_ = 0;
+-  bytes_received_ = 0;
++  if (ssl_)
++    GetTLS()->destroy(ssl_);
++  ssl_ = NULL;
++  op_ = OP_NONE;
++  transport_state_ = IDLE;
++  op_done_ = false;
++  transport_eof_ = false;
++  send_size_ = send_offset_ = 0;
++  completed_handshake_ = false;
++  cert_status_ = 0;
++  user_callback_ = NULL;
+ }
+ 
+ bool SSLClientSocket::IsConnected() const {
+@@ -100,614 +195,179 @@
+ 
+ int SSLClientSocket::Read(char* buf, int buf_len,
+                           CompletionCallback* callback) {
+-  DCHECK(completed_handshake_);
+-  DCHECK(next_state_ == STATE_NONE);
+-  DCHECK(!user_callback_);
+-
+-  // If we have surplus decrypted plaintext, satisfy the Read with it without
+-  // reading more ciphertext from the transport socket.
+-  if (bytes_decrypted_ != 0) {
+-    int len = std::min(buf_len, bytes_decrypted_);
+-    memcpy(buf, decrypted_ptr_, len);
+-    decrypted_ptr_ += len;
+-    bytes_decrypted_ -= len;
+-    if (bytes_decrypted_ == 0) {
+-      decrypted_ptr_ = NULL;
+-      if (bytes_received_ != 0) {
+-        memmove(recv_buffer_.get(), received_ptr_, bytes_received_);
+-        received_ptr_ = recv_buffer_.get();
+-      }
+-    }
+-    return len;
+-  }
+-
++  DCHECK(completed_handshake_ && op_ == OP_NONE);
+   user_buf_ = buf;
+   user_buf_len_ = buf_len;
+-
+-  if (bytes_received_ == 0) {
+-    next_state_ = STATE_PAYLOAD_READ;
+-  } else {
+-    next_state_ = STATE_PAYLOAD_READ_COMPLETE;
+-    ignore_ok_result_ = true;  // OK doesn't mean EOF.
+-  }
+-  int rv = DoLoop(OK);
+-  if (rv == ERR_IO_PENDING)
+-    user_callback_ = callback;
+-  return rv;
++  return Start(OP_READ, callback);
+ }
+ 
+ int SSLClientSocket::Write(const char* buf, int buf_len,
+                            CompletionCallback* callback) {
+-  DCHECK(completed_handshake_);
+-  DCHECK(next_state_ == STATE_NONE);
+-  DCHECK(!user_callback_);
+-
++  DCHECK(completed_handshake_ && op_ == OP_NONE);
+   user_buf_ = const_cast<char*>(buf);
+   user_buf_len_ = buf_len;
+-
+-  next_state_ = STATE_PAYLOAD_ENCRYPT;
+-  int rv = DoLoop(OK);
+-  if (rv == ERR_IO_PENDING)
+-    user_callback_ = callback;
+-  return rv;
++  return Start(OP_WRITE, callback);
+ }
+ 
+-void SSLClientSocket::GetSSLInfo(SSLInfo* ssl_info) {
+-  SECURITY_STATUS status;
+-  PCCERT_CONTEXT server_cert = NULL;
+-  status = QueryContextAttributes(&ctxt_,
+-                                  SECPKG_ATTR_REMOTE_CERT_CONTEXT,
+-                                  &server_cert);
+-  if (status == SEC_E_OK) {
+-    DCHECK(server_cert);
+-    ssl_info->cert = X509Certificate::CreateFromHandle(server_cert);
+-  }
+-  SecPkgContext_ConnectionInfo connection_info;
+-  status = QueryContextAttributes(&ctxt_,
+-                                  SECPKG_ATTR_CONNECTION_INFO,
+-                                  &connection_info);
+-  if (status == SEC_E_OK) {
+-    // TODO(wtc): compute the overall security strength, taking into account
+-    // dwExchStrength and dwHashStrength.  dwExchStrength needs to be
+-    // normalized.
+-    ssl_info->security_bits = connection_info.dwCipherStrength;
+-  }
+-  ssl_info->cert_status = 0;
+-}
+-
+-void SSLClientSocket::DoCallback(int rv) {
+-  DCHECK(rv != ERR_IO_PENDING);
+-  DCHECK(user_callback_);
+-
+-  // since Run may result in Read being called, clear user_callback_ up front.
+-  CompletionCallback* c = user_callback_;
+-  user_callback_ = NULL;
+-  c->Run(rv);
++int SSLClientSocket::Start(Operation op, CompletionCallback* callback) {
++  if (!ssl_)
++    return ERR_FAILED;
++  op_ = op;
++  op_done_ = false;
++  int result = DoLoop(OK);
++  if (result == ERR_IO_PENDING)
++    user_callback_ = callback;
++  return result;
+ }
+ 
+ void SSLClientSocket::OnIOComplete(int result) {
+   int rv = DoLoop(result);
+-  if (rv != ERR_IO_PENDING)
+-    DoCallback(rv);
++  if (rv == ERR_IO_PENDING)
++    return;
++  CompletionCallback* callback = user_callback_;
++  user_callback_ = NULL;
++  if (callback)
++    callback->Run(rv);
+ }
+ 
+-int SSLClientSocket::DoLoop(int last_io_result) {
+-  DCHECK(next_state_ != STATE_NONE);
+-  int rv = last_io_result;
+-  do {
+-    State state = next_state_;
+-    next_state_ = STATE_NONE;
+-    switch (state) {
+-      case STATE_CONNECT:
+-        rv = DoConnect();
+-        break;
+-      case STATE_CONNECT_COMPLETE:
+-        rv = DoConnectComplete(rv);
+-        break;
+-      case STATE_HANDSHAKE_READ:
+-        rv = DoHandshakeRead();
+-        break;
+-      case STATE_HANDSHAKE_READ_COMPLETE:
+-        rv = DoHandshakeReadComplete(rv);
+-        break;
+-      case STATE_HANDSHAKE_WRITE:
+-        rv = DoHandshakeWrite();
+-        break;
+-      case STATE_HANDSHAKE_WRITE_COMPLETE:
+-        rv = DoHandshakeWriteComplete(rv);
+-        break;
+-      case STATE_PAYLOAD_READ:
+-        rv = DoPayloadRead();
+-        break;
+-      case STATE_PAYLOAD_READ_COMPLETE:
+-        rv = DoPayloadReadComplete(rv);
+-        break;
+-      case STATE_PAYLOAD_ENCRYPT:
+-        rv = DoPayloadEncrypt();
+-        break;
+-      case STATE_PAYLOAD_WRITE:
+-        rv = DoPayloadWrite();
+-        break;
+-      case STATE_PAYLOAD_WRITE_COMPLETE:
+-        rv = DoPayloadWriteComplete(rv);
+-        break;
+-      default:
+-        rv = ERR_FAILED;
+-        NOTREACHED() << "unexpected state";
++bool SSLClientSocket::InitSSL() {
++  Win9XTLS* tls = GetTLS();
++  if (tls->context)
++    ssl_ = tls->create(tls->context, hostname_.c_str());
++  return ssl_ != NULL;
++}
++
++int SSLClientSocket::DoLoop(int result) {
++  if (op_ == OP_CONNECT) {
++    if (result != OK) {
++      op_ = OP_NONE;
++      return result;
+     }
+-  } while (rv != ERR_IO_PENDING && next_state_ != STATE_NONE);
+-  return rv;
+-}
+-
+-int SSLClientSocket::DoConnect() {
+-  next_state_ = STATE_CONNECT_COMPLETE;
+-  return transport_->Connect(&io_callback_);
+-}
+-
+-int SSLClientSocket::DoConnectComplete(int result) {
+-  if (result < 0)
+-    return result;
+-
+-  memset(&ctxt_, 0, sizeof(ctxt_));
+-  memset(&creds_, 0, sizeof(creds_));
+-
+-  SCHANNEL_CRED schannel_cred = {0};
+-  schannel_cred.dwVersion = SCHANNEL_CRED_VERSION;
+-
+-  // TODO(wtc): This should be configurable.  Hardcoded to do SSL 3.0 and
+-  // TLS 1.0 for now.  The default (0) means Schannel selects the protocol.
+-  // The global system registry settings take precedence over this value.
+-  schannel_cred.grbitEnabledProtocols = SP_PROT_SSL3TLS1;
+-
+-  // The default session lifetime is 36000000 milliseconds (ten hours).  Set
+-  // schannel_cred.dwSessionLifespan to change the number of milliseconds that
+-  // Schannel keeps the session in its session cache.
+-
+-  // We can set the key exchange algorithms (RSA or DH) in
+-  // schannel_cred.{cSupportedAlgs,palgSupportedAlgs}.
+-
+-  // TODO(wtc): We may need to use SCH_CRED_IGNORE_NO_REVOCATION_CHECK and
+-  // SCH_CRED_IGNORE_REVOCATION_OFFLINE, but only after getting the
+-  // CRYPT_E_NO_REVOCATION_CHECK and CRYPT_E_REVOCATION_OFFLINE errors.
+-  //
+-  // Look into undocumented or poorly documented flags:
+-  //   SCH_CRED_RESTRICTED_ROOTS
+-  //   SCH_CRED_REVOCATION_CHECK_CACHE_ONLY
+-  //   SCH_CRED_CACHE_ONLY_URL_RETRIEVAL
+-  //   SCH_CRED_MEMORY_STORE_CERT
+-  //   SCH_CRED_CACHE_ONLY_URL_RETRIEVAL_ON_CREATE
+-  //
+-  // SCH_CRED_NO_SERVERNAME_CHECK can be useful during testing.
+-  schannel_cred.dwFlags |= SCH_CRED_NO_DEFAULT_CREDS |
+-                           SCH_CRED_NO_SERVERNAME_CHECK |  // Remove me!
+-                           SCH_CRED_AUTO_CRED_VALIDATION |
+-                           SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
+-  TimeStamp expiry;
+-  SECURITY_STATUS status;
+-
+-  status = AcquireCredentialsHandle(
+-      NULL,  // Not used
+-      UNISP_NAME,  // Microsoft Unified Security Protocol Provider
+-      SECPKG_CRED_OUTBOUND,
+-      NULL,  // Not used
+-      &schannel_cred,
+-      NULL,  // Not used
+-      NULL,  // Not used
+-      &creds_,
+-      &expiry);  // Optional
+-  if (status != SEC_E_OK) {
+-    DLOG(ERROR) << "AcquireCredentialsHandle failed: " << status;
+-    return ERR_FAILED;  // TODO(wtc): map SEC_E_xxx error codes.
+-  }
+-
+-  SecBufferDesc buffer_desc;
+-  DWORD out_flags;
+-  DWORD flags = ISC_REQ_SEQUENCE_DETECT   |
+-                ISC_REQ_REPLAY_DETECT     |
+-                ISC_REQ_CONFIDENTIALITY   |
+-                ISC_RET_EXTENDED_ERROR    |
+-                ISC_REQ_ALLOCATE_MEMORY   |
+-                ISC_REQ_STREAM;
+-
+-  send_buffer_.pvBuffer = NULL;
+-  send_buffer_.BufferType = SECBUFFER_TOKEN;
+-  send_buffer_.cbBuffer = 0;
+-
+-  buffer_desc.cBuffers = 1;
+-  buffer_desc.pBuffers = &send_buffer_;
+-  buffer_desc.ulVersion = SECBUFFER_VERSION;
+-
+-  status = InitializeSecurityContext(
+-      &creds_,
+-      NULL,  // NULL on the first call
+-      const_cast<wchar_t*>(ASCIIToWide(hostname_).c_str()),
+-      flags,
+-      0,  // Reserved
+-      SECURITY_NATIVE_DREP,  // TODO(wtc): MSDN says this should be set to 0.
+-      NULL,  // NULL on the first call
+-      0,  // Reserved
+-      &ctxt_,  // Receives the new context handle
+-      &buffer_desc,
+-      &out_flags,
+-      &expiry);
+-  if (status != SEC_I_CONTINUE_NEEDED) {
+-    DLOG(ERROR) << "InitializeSecurityContext failed: " << status;
+-    return ERR_FAILED;  // TODO(wtc): map SEC_E_xxx error codes.
+-  }
+-
+-  next_state_ = STATE_HANDSHAKE_WRITE;
+-  return OK;
+-}
+-
+-int SSLClientSocket::DoHandshakeRead() {
+-  next_state_ = STATE_HANDSHAKE_READ_COMPLETE;
+-
+-  if (!recv_buffer_.get())
+-    recv_buffer_.reset(new char[kRecvBufferSize]);
+-
+-  char* buf = recv_buffer_.get() + bytes_received_;
+-  int buf_len = kRecvBufferSize - bytes_received_;
+-
+-  if (buf_len <= 0) {
+-    NOTREACHED() << "Receive buffer is too small!";
+-    return ERR_FAILED;
+-  }
+-
+-  return transport_->Read(buf, buf_len, &io_callback_);
+-}
+-
+-int SSLClientSocket::DoHandshakeReadComplete(int result) {
+-  if (result < 0)
+-    return result;
+-  if (result == 0 && !ignore_ok_result_)
+-    return ERR_FAILED;  // Incomplete response :(
+-
+-  ignore_ok_result_ = false;
+-
+-  bytes_received_ += result;
+-
+-  // Process the contents of recv_buffer_.
+-  SECURITY_STATUS status;
+-  TimeStamp expiry;
+-  DWORD out_flags;
+-
+-  DWORD flags = ISC_REQ_SEQUENCE_DETECT |
+-                ISC_REQ_REPLAY_DETECT |
+-                ISC_REQ_CONFIDENTIALITY |
+-                ISC_RET_EXTENDED_ERROR |
+-                ISC_REQ_ALLOCATE_MEMORY |
+-                ISC_REQ_STREAM;
+-
+-  SecBufferDesc in_buffer_desc, out_buffer_desc;
+-  SecBuffer in_buffers[2];
+-
+-  in_buffer_desc.cBuffers = 2;
+-  in_buffer_desc.pBuffers = in_buffers;
+-  in_buffer_desc.ulVersion = SECBUFFER_VERSION;
+-
+-  in_buffers[0].pvBuffer = &recv_buffer_[0];
+-  in_buffers[0].cbBuffer = bytes_received_;
+-  in_buffers[0].BufferType = SECBUFFER_TOKEN;
+-
+-  in_buffers[1].pvBuffer = NULL;
+-  in_buffers[1].cbBuffer = 0;
+-  in_buffers[1].BufferType = SECBUFFER_EMPTY;
+-
+-  out_buffer_desc.cBuffers = 1;
+-  out_buffer_desc.pBuffers = &send_buffer_;
+-  out_buffer_desc.ulVersion = SECBUFFER_VERSION;
+-
+-  send_buffer_.pvBuffer = NULL;
+-  send_buffer_.BufferType = SECBUFFER_TOKEN;
+-  send_buffer_.cbBuffer = 0;
+-
+-  status = InitializeSecurityContext(
+-      &creds_,
+-      &ctxt_,
+-      NULL,
+-      flags,
+-      0,
+-      SECURITY_NATIVE_DREP,
+-      &in_buffer_desc,
+-      0,
+-      NULL,
+-      &out_buffer_desc,
+-      &out_flags,
+-      &expiry);
+-
+-  if (status == SEC_E_INCOMPLETE_MESSAGE) {
+-    DCHECK(FAILED(status));
+-    DCHECK(send_buffer_.cbBuffer == 0 ||
+-           !(out_flags & ISC_RET_EXTENDED_ERROR));
+-    next_state_ = STATE_HANDSHAKE_READ;
+-    return OK;
+-  }
+-
+-  if (send_buffer_.cbBuffer != 0 &&
+-      (status == SEC_E_OK ||
+-       status == SEC_I_CONTINUE_NEEDED ||
+-       FAILED(status) && (out_flags & ISC_RET_EXTENDED_ERROR))) {
+-    // TODO(wtc): if status is SEC_E_OK, we should finish the handshake
+-    // successfully after sending send_buffer_.
+-    // If FAILED(status) is true, we should terminate the connection after
+-    // sending send_buffer_.
+-    DCHECK(status == SEC_I_CONTINUE_NEEDED);  // We only handle this case
+-                                              // correctly.
+-    next_state_ = STATE_HANDSHAKE_WRITE;
+-    bytes_received_ = 0;
+-    return OK;
+-  }
+-
+-  if (status == SEC_E_OK) {
+-    if (in_buffers[1].BufferType == SECBUFFER_EXTRA) {
+-      // TODO(darin) need to save this data for later.
+-      NOTREACHED() << "should not occur for HTTPS traffic";
++    if (!InitSSL()) {
++      op_ = OP_NONE;
+       return ERR_FAILED;
+     }
+-    bytes_received_ = 0;
+-    return DidCompleteHandshake();
++    op_ = OP_HANDSHAKE;
++    op_done_ = false;
+   }
+ 
+-  if (FAILED(status))
+-    return ERR_FAILED;  // TODO(wtc): map error codes, in particular cert
+-                        // errors such as SEC_E_UNTRUSTED_ROOT.
+-
+-  DCHECK(status == SEC_I_CONTINUE_NEEDED);
+-  if (in_buffers[1].BufferType == SECBUFFER_EXTRA) {
+-    memmove(&recv_buffer_[0],
+-            &recv_buffer_[0] + (bytes_received_ - in_buffers[1].cbBuffer),
+-            in_buffers[1].cbBuffer);
+-    bytes_received_ = in_buffers[1].cbBuffer;
+-    next_state_ = STATE_HANDSHAKE_READ_COMPLETE;
+-    ignore_ok_result_ = true;  // OK doesn't mean EOF.
+-    return OK;
+-  }
+-
+-  bytes_received_ = 0;
+-  next_state_ = STATE_HANDSHAKE_READ;
+-  return OK;
+-}
+-
+-int SSLClientSocket::DoHandshakeWrite() {
+-  next_state_ = STATE_HANDSHAKE_WRITE_COMPLETE;
+-
+-  // We should have something to send.
+-  DCHECK(send_buffer_.pvBuffer);
+-  DCHECK(send_buffer_.cbBuffer > 0);
+-
+-  const char* buf = static_cast<char*>(send_buffer_.pvBuffer) + bytes_sent_;
+-  int buf_len = send_buffer_.cbBuffer - bytes_sent_;
+-
+-  return transport_->Write(buf, buf_len, &io_callback_);
+-}
+-
+-int SSLClientSocket::DoHandshakeWriteComplete(int result) {
+-  if (result < 0)
+-    return result;
+-
+-  DCHECK(result != 0);
+-
+-  bytes_sent_ += result;
+-  DCHECK(bytes_sent_ <= static_cast<int>(send_buffer_.cbBuffer));
+-
+-  if (bytes_sent_ >= static_cast<int>(send_buffer_.cbBuffer)) {
+-    bool overflow = (bytes_sent_ > static_cast<int>(send_buffer_.cbBuffer));
+-    SECURITY_STATUS status = FreeContextBuffer(send_buffer_.pvBuffer);
+-    DCHECK(status == SEC_E_OK);
+-    memset(&send_buffer_, 0, sizeof(send_buffer_));
+-    bytes_sent_ = 0;
+-    if (overflow)  // Bug!
+-      return ERR_UNEXPECTED;
+-    next_state_ = STATE_HANDSHAKE_READ;
+-  } else {
+-    // Send the remaining bytes.
+-    next_state_ = STATE_HANDSHAKE_WRITE;
+-  }
+-
+-  return OK;
+-}
+-
+-int SSLClientSocket::DoPayloadRead() {
+-  next_state_ = STATE_PAYLOAD_READ_COMPLETE;
+-
+-  DCHECK(recv_buffer_.get());
+-
+-  char* buf = recv_buffer_.get() + bytes_received_;
+-  int buf_len = kRecvBufferSize - bytes_received_;
+-
+-  if (buf_len <= 0) {
+-    NOTREACHED() << "Receive buffer is too small!";
+-    return ERR_FAILED;
+-  }
+-
+-  return transport_->Read(buf, buf_len, &io_callback_);
+-}
+-
+-int SSLClientSocket::DoPayloadReadComplete(int result) {
+-  if (result < 0)
+-    return result;
+-  if (result == 0 && !ignore_ok_result_) {
+-    // TODO(wtc): Unless we have received the close_notify alert, we need to
+-    // return an error code indicating that the SSL connection ended
+-    // uncleanly, a potential truncation attack.
+-    if (bytes_received_ != 0)
+-      return ERR_FAILED;
+-    return OK;
+-  }
+-
+-  ignore_ok_result_ = false;
+-
+-  bytes_received_ += result;
+-
+-  // Process the contents of recv_buffer_.
+-  SecBuffer buffers[4];
+-  buffers[0].pvBuffer = recv_buffer_.get();
+-  buffers[0].cbBuffer = bytes_received_;
+-  buffers[0].BufferType = SECBUFFER_DATA;
+-
+-  buffers[1].BufferType = SECBUFFER_EMPTY;
+-  buffers[2].BufferType = SECBUFFER_EMPTY;
+-  buffers[3].BufferType = SECBUFFER_EMPTY;
+-
+-  SecBufferDesc buffer_desc;
+-  buffer_desc.cBuffers = 4;
+-  buffer_desc.pBuffers = buffers;
+-  buffer_desc.ulVersion = SECBUFFER_VERSION;
+-
+-  SECURITY_STATUS status;
+-  status = DecryptMessage(&ctxt_, &buffer_desc, 0, NULL);
+-
+-  if (status == SEC_E_INCOMPLETE_MESSAGE) {
+-    next_state_ = STATE_PAYLOAD_READ;
+-    return OK;
+-  }
+-
+-  if (status == SEC_I_CONTEXT_EXPIRED) {
+-    // Received the close_notify alert.
+-    bytes_received_ = 0;
+-    return OK;
+-  }
+-
+-  if (status != SEC_E_OK && status != SEC_I_RENEGOTIATE) {
+-    DCHECK(status != SEC_E_MESSAGE_ALTERED);
+-    return ERR_FAILED;  // TODO(wtc): map error code
+-  }
++  for (;;) {
++    Win9XTLS* tls = GetTLS();
++    if (transport_state_ == SENDING) {
++      transport_state_ = IDLE;
++      if (result <= 0)
++        break;
++      send_offset_ += result;
++    } else if (transport_state_ == RECEIVING) {
++      transport_state_ = IDLE;
++      if (result < 0)
++        break;
++      if (result == 0) {
++        transport_eof_ = true;
++      } else if (!tls->feed(ssl_, receive_buffer_, result)) {
++        result = ERR_SSL_PROTOCOL_ERROR;
++        break;
++      }
++    }
+ 
+-  // The received ciphertext was decrypted in place in recv_buffer_.  Remember
+-  // the location and length of the decrypted plaintext and any unused
+-  // ciphertext.
+-  decrypted_ptr_ = NULL;
+-  bytes_decrypted_ = 0;
+-  received_ptr_ = NULL;
+-  bytes_received_ = 0;
+-  for (int i = 1; i < 4; i++) {
+-    if (!decrypted_ptr_ && buffers[i].BufferType == SECBUFFER_DATA) {
+-      decrypted_ptr_ = static_cast<char*>(buffers[i].pvBuffer);
+-      bytes_decrypted_ = buffers[i].cbBuffer;
++    if (send_offset_ == send_size_) {
++      send_offset_ = 0;
++      send_size_ = tls->drain(ssl_, send_buffer_, kBufferSize);
+     }
+-    if (!received_ptr_ && buffers[i].BufferType == SECBUFFER_EXTRA) {
+-      received_ptr_ = static_cast<char*>(buffers[i].pvBuffer);
+-      bytes_received_ = buffers[i].cbBuffer;
++    if (send_offset_ < send_size_) {
++      transport_state_ = SENDING;
++      result = transport_->Write(send_buffer_ + send_offset_,
++                                 send_size_ - send_offset_, &io_callback_);
++      if (result == ERR_IO_PENDING)
++        return result;
++      continue;
+     }
+-  }
+ 
+-  int len = 0;
+-  if (bytes_decrypted_ != 0) {
+-    len = std::min(user_buf_len_, bytes_decrypted_);
+-    memcpy(user_buf_, decrypted_ptr_, len);
+-    decrypted_ptr_ += len;
+-    bytes_decrypted_ -= len;
+-  }
+-  if (bytes_decrypted_ == 0) {
+-    decrypted_ptr_ = NULL;
+-    if (bytes_received_ != 0) {
+-      memmove(recv_buffer_.get(), received_ptr_, bytes_received_);
+-      received_ptr_ = recv_buffer_.get();
++    if (op_done_) {
++      Operation finished = op_;
++      op_ = OP_NONE;
++      op_done_ = false;
++      if (finished == OP_HANDSHAKE) {
++        completed_handshake_ = true;
++        return VerifyCertificate();
++      }
++      return op_result_;
+     }
+-  }
+-  // TODO(wtc): need to handle SEC_I_RENEGOTIATE.
+-  DCHECK(status == SEC_E_OK);
+-  return len;
+-}
+-
+-int SSLClientSocket::DoPayloadEncrypt() {
+-  DCHECK(user_buf_);
+-  DCHECK(user_buf_len_ > 0);
+-
+-  ULONG message_len = std::min(
+-      stream_sizes_.cbMaximumMessage, static_cast<ULONG>(user_buf_len_));
+-  ULONG alloc_len =
+-      message_len + stream_sizes_.cbHeader + stream_sizes_.cbTrailer;
+-  user_buf_len_ = message_len;
+-
+-  payload_send_buffer_.reset(new char[alloc_len]);
+-  memcpy(&payload_send_buffer_[stream_sizes_.cbHeader],
+-         user_buf_, message_len);
+-
+-  SecBuffer buffers[4];
+-  buffers[0].pvBuffer = payload_send_buffer_.get();
+-  buffers[0].cbBuffer = stream_sizes_.cbHeader;
+-  buffers[0].BufferType = SECBUFFER_STREAM_HEADER;
+-
+-  buffers[1].pvBuffer = &payload_send_buffer_[stream_sizes_.cbHeader];
+-  buffers[1].cbBuffer = message_len;
+-  buffers[1].BufferType = SECBUFFER_DATA;
+-
+-  buffers[2].pvBuffer = &payload_send_buffer_[stream_sizes_.cbHeader +
+-                                              message_len];
+-  buffers[2].cbBuffer = stream_sizes_.cbTrailer;
+-  buffers[2].BufferType = SECBUFFER_STREAM_TRAILER;
+-
+-  buffers[3].BufferType = SECBUFFER_EMPTY;
+-
+-  SecBufferDesc buffer_desc;
+-  buffer_desc.cBuffers = 4;
+-  buffer_desc.pBuffers = buffers;
+-  buffer_desc.ulVersion = SECBUFFER_VERSION;
+-
+-  SECURITY_STATUS status = EncryptMessage(&ctxt_, 0, &buffer_desc, 0);
+-
+-  if (FAILED(status))
+-    return ERR_FAILED;
+-
+-  payload_send_buffer_len_ = buffers[0].cbBuffer +
+-                             buffers[1].cbBuffer +
+-                             buffers[2].cbBuffer;
+-  DCHECK(bytes_sent_ == 0);
+-
+-  next_state_ = STATE_PAYLOAD_WRITE;
+-  return OK;
+-}
+-
+-int SSLClientSocket::DoPayloadWrite() {
+-  next_state_ = STATE_PAYLOAD_WRITE_COMPLETE;
+ 
+-  // We should have something to send.
+-  DCHECK(payload_send_buffer_.get());
+-  DCHECK(payload_send_buffer_len_ > 0);
+-
+-  const char* buf = payload_send_buffer_.get() + bytes_sent_;
+-  int buf_len = payload_send_buffer_len_ - bytes_sent_;
+-
+-  return transport_->Write(buf, buf_len, &io_callback_);
+-}
+-
+-int SSLClientSocket::DoPayloadWriteComplete(int result) {
+-  if (result < 0)
+-    return result;
+-
+-  DCHECK(result != 0);
+-
+-  bytes_sent_ += result;
+-  DCHECK(bytes_sent_ <= payload_send_buffer_len_);
+-
+-  if (bytes_sent_ >= payload_send_buffer_len_) {
+-    bool overflow = (bytes_sent_ > payload_send_buffer_len_);
+-    payload_send_buffer_.reset();
+-    payload_send_buffer_len_ = 0;
+-    bytes_sent_ = 0;
+-    if (overflow)  // Bug!
+-      return ERR_UNEXPECTED;
+-    // Done
+-    return user_buf_len_;
++    int buffered = tls->pending(ssl_);
++    int rv;
++    if (op_ == OP_HANDSHAKE)
++      rv = tls->handshake(ssl_);
++    else if (op_ == OP_READ)
++      rv = tls->read(ssl_, user_buf_, user_buf_len_);
++    else
++      rv = tls->write(ssl_, user_buf_, user_buf_len_);
++
++    if (rv > 0) {
++      op_done_ = true;
++      op_result_ = rv;
++      continue;
++    }
++    if (rv == -1 && op_ == OP_READ) {
++      op_done_ = true;
++      op_result_ = 0;
++      continue;
++    }
++    if (rv == 0) {
++      send_offset_ = 0;
++      send_size_ = tls->drain(ssl_, send_buffer_, kBufferSize);
++      if (send_size_ > 0)
++        continue;
++      if (buffered > 0 && tls->pending(ssl_) < buffered)
++        continue;
++      if (transport_eof_) {
++        result = op_ == OP_READ ? 0 : ERR_CONNECTION_CLOSED;
++        break;
++      }
++      transport_state_ = RECEIVING;
++      result = transport_->Read(receive_buffer_, kBufferSize, &io_callback_);
++      if (result == ERR_IO_PENDING)
++        return result;
++      continue;
++    }
++    result = ERR_SSL_PROTOCOL_ERROR;
++    break;
+   }
+ 
+-  // Send the remaining bytes.
+-  next_state_ = STATE_PAYLOAD_WRITE;
++  if (result == 0 && op_ != OP_READ)
++    result = ERR_CONNECTION_CLOSED;
++  op_ = OP_NONE;
++  op_done_ = false;
++  return result;
++}
++
++int SSLClientSocket::VerifyCertificate() {
++  cert_status_ = CertStatusFromErrors(GetTLS()->cert_errors(ssl_));
++  if (cert_status_ & CERT_STATUS_INVALID)
++    return ERR_CERT_INVALID;
++  if (cert_status_ & CERT_STATUS_AUTHORITY_INVALID)
++    return ERR_CERT_AUTHORITY_INVALID;
++  if (cert_status_ & CERT_STATUS_COMMON_NAME_INVALID)
++    return ERR_CERT_COMMON_NAME_INVALID;
++  if (cert_status_ & CERT_STATUS_DATE_INVALID)
++    return ERR_CERT_DATE_INVALID;
+   return OK;
+ }
+ 
+-int SSLClientSocket::DidCompleteHandshake() {
+-  SECURITY_STATUS status = QueryContextAttributes(
+-      &ctxt_, SECPKG_ATTR_STREAM_SIZES, &stream_sizes_);
+-  if (status != SEC_E_OK) {
+-    DLOG(ERROR) << "QueryContextAttributes failed: " << status;
+-    return ERR_FAILED;
++void SSLClientSocket::GetSSLInfo(SSLInfo* ssl_info) {
++  ssl_info->Reset();
++  if (!ssl_)
++    return;
++  unsigned char der[16 * 1024];
++  int length = GetTLS()->peer_der(ssl_, der, sizeof(der));
++  if (length > 0) {
++    PCCERT_CONTEXT cert =
++        CertCreateCertificateContext(X509_ASN_ENCODING, der, length);
++    if (cert)
++      ssl_info->cert = X509Certificate::CreateFromHandle(cert);
+   }
+-
+-  completed_handshake_ = true;
+-  return OK;
++  ssl_info->cert_status = cert_status_;
++  ssl_info->security_bits = GetTLS()->security_bits(ssl_);
+ }
+ 
+ }  // namespace net
+-
+--- a/net/base/ssl_client_socket.h
++++ b/net/base/ssl_client_socket.h
+@@ -5,131 +5,69 @@
+ #ifndef NET_BASE_SSL_CLIENT_SOCKET_H_
+ #define NET_BASE_SSL_CLIENT_SOCKET_H_
+ 
+-#define SECURITY_WIN32  // Needs to be defined before including security.h
+-
+ #include <windows.h>
+-#include <security.h>
+-
+ #include <string>
+ 
+ #include "base/scoped_ptr.h"
+ #include "net/base/client_socket.h"
+ #include "net/base/completion_callback.h"
+ 
++struct w9xm;
++
+ namespace net {
+ 
+ class SSLInfo;
+ 
+-// A client socket that uses SSL as the transport layer.
+-//
+-// NOTE: The SSL handshake occurs within the Connect method after a TCP
+-// connection is established.  If a SSL error occurs during the handshake,
+-// Connect will fail.  The consumer may choose to ignore certain SSL errors,
+-// such as a name mismatch, by calling ReconnectIgnoringLastError.
+-//
+ class SSLClientSocket : public ClientSocket {
+  public:
+-  // Takes ownership of the transport_socket, which may already be connected.
+-  // The given hostname will be compared with the name(s) in the server's
+-  // certificate during the SSL handshake.
+   SSLClientSocket(ClientSocket* transport_socket, const std::string& hostname);
+   ~SSLClientSocket();
+ 
+-  // ClientSocket methods:
+   virtual int Connect(CompletionCallback* callback);
+   virtual int ReconnectIgnoringLastError(CompletionCallback* callback);
+   virtual void Disconnect();
+   virtual bool IsConnected() const;
+ 
+-  // Socket methods:
+   virtual int Read(char* buf, int buf_len, CompletionCallback* callback);
+   virtual int Write(const char* buf, int buf_len, CompletionCallback* callback);
+ 
+-  // Gets the SSL connection information of the socket.
+   void GetSSLInfo(SSLInfo* ssl_info);
+ 
+  private:
+-  void DoCallback(int result);
+-  void OnIOComplete(int result);
+-
+-  int DoLoop(int last_io_result);
+-  int DoConnect();
+-  int DoConnectComplete(int result);
+-  int DoHandshakeRead();
+-  int DoHandshakeReadComplete(int result);
+-  int DoHandshakeWrite();
+-  int DoHandshakeWriteComplete(int result);
+-  int DoPayloadRead();
+-  int DoPayloadReadComplete(int result);
+-  int DoPayloadEncrypt();
+-  int DoPayloadWrite();
+-  int DoPayloadWriteComplete(int result);
++  enum Operation { OP_NONE, OP_CONNECT, OP_HANDSHAKE, OP_READ, OP_WRITE };
++  enum Transport { IDLE, SENDING, RECEIVING };
++  enum { kBufferSize = 17 * 1024 };
+ 
+-  int DidCompleteHandshake();
++  int Start(Operation op, CompletionCallback* callback);
++  int DoLoop(int result);
++  void OnIOComplete(int result);
++  bool InitSSL();
++  int VerifyCertificate();
+ 
+   CompletionCallbackImpl<SSLClientSocket> io_callback_;
+   scoped_ptr<ClientSocket> transport_;
+   std::string hostname_;
+-
+   CompletionCallback* user_callback_;
+ 
+-  // Used by both Read and Write functions.
++  w9xm* ssl_;
++
++  Operation op_;
++  Transport transport_state_;
+   char* user_buf_;
+   int user_buf_len_;
+-
+-  enum State {
+-    STATE_NONE,
+-    STATE_CONNECT,
+-    STATE_CONNECT_COMPLETE,
+-    STATE_HANDSHAKE_READ,
+-    STATE_HANDSHAKE_READ_COMPLETE,
+-    STATE_HANDSHAKE_WRITE,
+-    STATE_HANDSHAKE_WRITE_COMPLETE,
+-    STATE_PAYLOAD_ENCRYPT,
+-    STATE_PAYLOAD_WRITE,
+-    STATE_PAYLOAD_WRITE_COMPLETE,
+-    STATE_PAYLOAD_READ,
+-    STATE_PAYLOAD_READ_COMPLETE,
+-  };
+-  State next_state_;
+-
+-  SecPkgContext_StreamSizes stream_sizes_;
+-
+-  CredHandle creds_;
+-  CtxtHandle ctxt_;
+-  SecBuffer send_buffer_;
+-  scoped_array<char> payload_send_buffer_;
+-  int payload_send_buffer_len_;
+-  int bytes_sent_;
+-
+-  // recv_buffer_ holds the received ciphertext.  Since Schannel decrypts
+-  // data in place, sometimes recv_buffer_ may contain decrypted plaintext and
+-  // any undecrypted ciphertext.  (Ciphertext is decrypted one full SSL record
+-  // at a time.)
+-  //
+-  // If bytes_decrypted_ is 0, the received ciphertext is at the beginning of
+-  // recv_buffer_, ready to be passed to DecryptMessage.
+-  scoped_array<char> recv_buffer_;
+-  char* decrypted_ptr_;  // Points to the decrypted plaintext in recv_buffer_
+-  int bytes_decrypted_;  // The number of bytes of decrypted plaintext.
+-  char* received_ptr_;  // Points to the received ciphertext in recv_buffer_
+-  int bytes_received_;  // The number of bytes of received ciphertext.
++  bool op_done_;
++  int op_result_;
++  bool transport_eof_;
++
++  char send_buffer_[kBufferSize];
++  int send_size_;
++  int send_offset_;
++  char receive_buffer_[kBufferSize];
+ 
+   bool completed_handshake_;
+-
+-  // Only used in the STATE_HANDSHAKE_READ_COMPLETE and
+-  // STATE_PAYLOAD_READ_COMPLETE states.  True if a 'result' argument of OK
+-  // should be ignored, to prevent it from being interpreted as EOF.
+-  //
+-  // The reason we need this flag is that OK means not only "0 bytes of data
+-  // were read" but also EOF.  We set ignore_ok_result_ to true when we need
+-  // to continue processing previously read data without reading more data.
+-  // We have to pass a 'result' of OK to the DoLoop method, and don't want it
+-  // to be interpreted as EOF.
+-  bool ignore_ok_result_;
++  int cert_status_;
+ };
+ 
+ }  // namespace net
+ 
+ #endif  // NET_BASE_SSL_CLIENT_SOCKET_H_
+-
+--- a/net/proxy/proxy_service.cc
++++ b/net/proxy/proxy_service.cc
+@@ -6,7 +6,6 @@
+ 
+ #if defined(OS_WIN)
+ #include <windows.h>
+-#include <winhttp.h>
+ #endif
+ 
+ #include <algorithm>
+@@ -143,25 +142,6 @@
+   proxy_list_.Set(proxy_server);
+ }
+ 
+-#if defined(OS_WIN)
+-void ProxyInfo::Apply(HINTERNET request_handle) {
+-  WINHTTP_PROXY_INFO pi;
+-  std::wstring proxy;  // We need to declare this variable here because
+-                       // lpszProxy needs to be valid in WinHttpSetOption.
+-  if (is_direct()) {
+-    pi.dwAccessType = WINHTTP_ACCESS_TYPE_NO_PROXY;
+-    pi.lpszProxy = WINHTTP_NO_PROXY_NAME;
+-    pi.lpszProxyBypass = WINHTTP_NO_PROXY_BYPASS;
+-  } else {
+-    proxy = ASCIIToWide(proxy_list_.Get());
+-    pi.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+-    pi.lpszProxy = const_cast<LPWSTR>(proxy.c_str());
+-    // NOTE: Specifying a bypass list here would serve no purpose.
+-    pi.lpszProxyBypass = WINHTTP_NO_PROXY_BYPASS;
+-  }
+-  WinHttpSetOption(request_handle, WINHTTP_OPTION_PROXY, &pi, sizeof(pi));
+-}
+-#endif
+ 
+ // ProxyService::PacRequest ---------------------------------------------------
+ 
+--- a/sandbox/src/sid.cc
++++ b/sandbox/src/sid.cc
+@@ -5,6 +5,7 @@
+ #include "sandbox/src/sid.h"
+ 
+ #include "base/logging.h"
++#include "base/win2k_compat.h"
+ 
+ namespace sandbox {
+ 
+@@ -14,7 +15,7 @@
+ 
+ Sid::Sid(WELL_KNOWN_SID_TYPE type) {
+   DWORD size_sid = SECURITY_MAX_SID_SIZE;
+-  BOOL result = ::CreateWellKnownSid(type, NULL, sid_, &size_sid);
++  BOOL result = win2k::CreateWellKnownSid(type, NULL, sid_, &size_sid);
+   DCHECK(result);
+   DBG_UNREFERENCED_LOCAL_VARIABLE(result);
+ }
+--- a/webkit/glue/plugins/mozilla_extensions.cc
++++ b/webkit/glue/plugins/mozilla_extensions.cc
+@@ -11,7 +11,7 @@
+ #include "googleurl/src/gurl.h"
+ #include "net/base/net_errors.h"
+ #include "net/proxy/proxy_service.h"
+-#include "net/proxy/proxy_resolver_winhttp.h"
++#include "net/proxy/proxy_resolver_win.h"
+ #include "third_party/npapi/bindings/npapi.h"
+ #include "webkit/glue/webkit_glue.h"
+ #include "webkit/glue/plugins/plugin_instance.h"
+@@ -42,7 +42,7 @@
+     return result;
+   }
+ 
+-  net::ProxyResolverWinHttp proxy_resolver;
++  net::ProxyResolverWin proxy_resolver;
+   net::ProxyService proxy_service(&proxy_resolver);
+   net::ProxyInfo proxy_info;
+ 
+--- /dev/null
++++ b/third_party/win9xtls_memio/w9x_mem.inc
+@@ -0,0 +1,200 @@
++
++#if defined(_WIN32)
++#  define W9XM_API __declspec(dllexport) __stdcall
++#else
++#  define W9XM_API
++#endif
++
++#define W9XM_DATE      1
++#define W9XM_AUTHORITY 2
++#define W9XM_NAME      4
++#define W9XM_INVALID   8
++#define W9XM_MAX_IN    (64 * 1024)
++
++typedef struct w9xm {
++    WOLFSSL *ssl;
++    unsigned char *in, *out;
++    int in_len, in_pos, in_cap;
++    int out_len, out_pos, out_cap;
++    int cert_errors;
++} w9xm;
++
++static int w9xm_append(unsigned char **data, int *len, int *pos, int *cap,
++                       const void *src, int sz)
++{
++    if (*pos > 0) {
++        memmove(*data, *data + *pos, (size_t)(*len - *pos));
++        *len -= *pos;
++        *pos = 0;
++    }
++    if (*len + sz > *cap) {
++        int grown = *len + sz + 4096;
++        unsigned char *p = (unsigned char *)realloc(*data, (size_t)grown);
++        if (p == NULL) return 0;
++        *data = p;
++        *cap = grown;
++    }
++    memcpy(*data + *len, src, (size_t)sz);
++    *len += sz;
++    return 1;
++}
++
++static int w9xm_recv(WOLFSSL *ssl, char *buf, int sz, void *vctx)
++{
++    w9xm *m = (w9xm *)vctx;
++    int n = m->in_len - m->in_pos;
++    (void)ssl;
++    if (n <= 0) return WOLFSSL_CBIO_ERR_WANT_READ;
++    if (n > sz) n = sz;
++    memcpy(buf, m->in + m->in_pos, (size_t)n);
++    m->in_pos += n;
++    return n;
++}
++
++static int w9xm_send(WOLFSSL *ssl, char *buf, int sz, void *vctx)
++{
++    w9xm *m = (w9xm *)vctx;
++    (void)ssl;
++    if (!w9xm_append(&m->out, &m->out_len, &m->out_pos, &m->out_cap, buf, sz))
++        return WOLFSSL_CBIO_ERR_GENERAL;
++    return sz;
++}
++
++static int w9xm_flag(int error)
++{
++    switch (error) {
++    case 0:
++        return 0;
++    case ASN_BEFORE_DATE_E:
++    case ASN_AFTER_DATE_E:
++        return W9XM_DATE;
++    case ASN_NO_SIGNER_E:
++    case ASN_SELF_SIGNED_E:
++        return W9XM_AUTHORITY;
++    case DOMAIN_NAME_MISMATCH:
++    case IPADDR_MISMATCH:
++        return W9XM_NAME;
++    default:
++        return W9XM_INVALID;
++    }
++}
++
++static int w9xm_verify(int preverify, WOLFSSL_X509_STORE_CTX *store)
++{
++    w9xm *m = (w9xm *)store->userCtx;
++    if (m == NULL) return preverify;
++    if (!preverify) {
++        int flag = w9xm_flag(store->error);
++        m->cert_errors |= flag ? flag : W9XM_INVALID;
++    }
++    return 1;
++}
++
++void W9XM_API w9xtls_mem_free(w9xm *m)
++{
++    if (m == NULL) return;
++    if (m->ssl) wolfSSL_free(m->ssl);
++    free(m->in);
++    free(m->out);
++    free(m);
++}
++
++w9xm * W9XM_API w9xtls_mem_new(w9xtls_ctx *ctx, const char *host)
++{
++    w9xm *m;
++    int r;
++    if (ctx == NULL || host == NULL || host[0] == '\0') return NULL;
++    m = (w9xm *)calloc(1, sizeof(*m));
++    if (m == NULL) return NULL;
++    m->ssl = wolfSSL_new(ctx->wctx);
++    if (m->ssl == NULL) { w9xtls_mem_free(m); return NULL; }
++    wolfSSL_SSLSetIORecv(m->ssl, w9xm_recv);
++    wolfSSL_SSLSetIOSend(m->ssl, w9xm_send);
++    wolfSSL_SetIOReadCtx(m->ssl, m);
++    wolfSSL_SetIOWriteCtx(m->ssl, m);
++    wolfSSL_set_verify(m->ssl, WOLFSSL_VERIFY_PEER, w9xm_verify);
++    wolfSSL_SetCertCbCtx(m->ssl, m);
++    if (!is_ip_literal(host) && strchr(host, ':') == NULL) {
++        wolfSSL_UseSNI(m->ssl, WOLFSSL_SNI_HOST_NAME, host,
++                       (unsigned short)strlen(host));
++        r = wolfSSL_check_domain_name(m->ssl, host);
++    } else {
++        r = wolfSSL_check_ip_address(m->ssl, host);
++    }
++    if (r != WOLFSSL_SUCCESS) { w9xtls_mem_free(m); return NULL; }
++    return m;
++}
++
++int W9XM_API w9xtls_mem_feed(w9xm *m, const void *data, int len)
++{
++    if (len <= 0 || m->in_len - m->in_pos + len > W9XM_MAX_IN) return 0;
++    return w9xm_append(&m->in, &m->in_len, &m->in_pos, &m->in_cap, data, len);
++}
++
++int W9XM_API w9xtls_mem_drain(w9xm *m, void *data, int len)
++{
++    int n = m->out_len - m->out_pos;
++    if (n > len) n = len;
++    if (n <= 0) return 0;
++    memcpy(data, m->out + m->out_pos, (size_t)n);
++    m->out_pos += n;
++    return n;
++}
++
++static int w9xm_result(w9xm *m, int r)
++{
++    int error = wolfSSL_get_error(m->ssl, r);
++    if (error == WOLFSSL_ERROR_WANT_READ || error == WOLFSSL_ERROR_WANT_WRITE)
++        return 0;
++    if (error == WOLFSSL_ERROR_ZERO_RETURN)
++        return -1;
++    return -2;
++}
++
++int W9XM_API w9xtls_mem_handshake(w9xm *m)
++{
++    int r = wolfSSL_connect(m->ssl);
++    return r == WOLFSSL_SUCCESS ? 1 : w9xm_result(m, r);
++}
++
++int W9XM_API w9xtls_mem_read(w9xm *m, void *data, int len)
++{
++    int r = wolfSSL_read(m->ssl, data, len);
++    return r > 0 ? r : w9xm_result(m, r);
++}
++
++int W9XM_API w9xtls_mem_write(w9xm *m, const void *data, int len)
++{
++    int r = wolfSSL_write(m->ssl, data, len);
++    return r > 0 ? r : w9xm_result(m, r);
++}
++
++int W9XM_API w9xtls_mem_cert_errors(w9xm *m)
++{
++    return m->cert_errors;
++}
++
++int W9XM_API w9xtls_mem_security_bits(w9xm *m)
++{
++    const char *name = wolfSSL_get_cipher(m->ssl);
++    if (name == NULL) return -1;
++    return strstr(name, "128") ? 128 : 256;
++}
++
++int W9XM_API w9xtls_mem_peer_der(w9xm *m, void *data, int len)
++{
++    WOLFSSL_X509 *cert = wolfSSL_get_peer_certificate(m->ssl);
++    const unsigned char *der;
++    int size = 0;
++    if (cert == NULL) return 0;
++    der = wolfSSL_X509_get_der(cert, &size);
++    if (der == NULL || size <= 0 || size > len) size = 0;
++    else memcpy(data, der, (size_t)size);
++    wolfSSL_X509_free(cert);
++    return size;
++}
++
++int W9XM_API w9xtls_mem_pending(w9xm *m)
++{
++    return m->in_len - m->in_pos;
++}
+--- /dev/null
++++ b/third_party/win9xtls_memio/apply.py
+@@ -0,0 +1,20 @@
++import os
++import sys
++
++root = sys.argv[1]
++here = os.path.dirname(os.path.abspath(__file__))
++source = os.path.join(root, 'src', 'w9xtls.c')
++settings = os.path.join(root, 'config', 'user_settings.h')
++with open(source, 'rb') as f:
++    code = f.read()
++if b'w9xtls_mem_new' not in code:
++    with open(os.path.join(here, 'w9x_mem.inc'), 'rb') as f:
++        code += f.read()
++    with open(source, 'wb') as f:
++        f.write(code)
++    with open(settings, 'rb') as f:
++        text = f.read()
++    marker = b'#define W9XTLS_USER_SETTINGS_H'
++    text = text.replace(marker, marker + b'\n#define KEEP_PEER_CERT', 1)
++    with open(settings, 'wb') as f:
++        f.write(text)
+--- /dev/null
++++ b/base/win2k_compat.h
+@@ -0,0 +1,62 @@
++#ifndef BASE_WIN2K_COMPAT_H_
++#define BASE_WIN2K_COMPAT_H_
++
++#include <windows.h>
++#include <sddl.h>
++
++namespace win2k {
++
++inline BOOL CreateWellKnownSid(WELL_KNOWN_SID_TYPE type, PSID domain,
++                               PSID sid, DWORD* size) {
++  typedef BOOL (WINAPI* Function)(WELL_KNOWN_SID_TYPE, PSID, PSID, DWORD*);
++  Function function = reinterpret_cast<Function>(GetProcAddress(
++      GetModuleHandleW(L"advapi32.dll"), "CreateWellKnownSid"));
++  if (function)
++    return function(type, domain, sid, size);
++
++  const wchar_t* text = NULL;
++  switch (type) {
++    case WinNullSid: text = L"S-1-0-0"; break;
++    case WinWorldSid: text = L"S-1-1-0"; break;
++    case WinLocalSid: text = L"S-1-2-0"; break;
++    case WinCreatorOwnerSid: text = L"S-1-3-0"; break;
++    case WinNetworkSid: text = L"S-1-5-2"; break;
++    case WinBatchSid: text = L"S-1-5-3"; break;
++    case WinInteractiveSid: text = L"S-1-5-4"; break;
++    case WinServiceSid: text = L"S-1-5-6"; break;
++    case WinAnonymousSid: text = L"S-1-5-7"; break;
++    case WinSelfSid: text = L"S-1-5-10"; break;
++    case WinAuthenticatedUserSid: text = L"S-1-5-11"; break;
++    case WinRestrictedCodeSid: text = L"S-1-5-12"; break;
++    case WinLocalSystemSid: text = L"S-1-5-18"; break;
++    case WinLocalServiceSid: text = L"S-1-5-19"; break;
++    case WinNetworkServiceSid: text = L"S-1-5-20"; break;
++    case WinBuiltinAdministratorsSid: text = L"S-1-5-32-544"; break;
++    case WinBuiltinUsersSid: text = L"S-1-5-32-545"; break;
++    case WinBuiltinGuestsSid: text = L"S-1-5-32-546"; break;
++    case WinBuiltinPowerUsersSid: text = L"S-1-5-32-547"; break;
++    default:
++      SetLastError(ERROR_INVALID_PARAMETER);
++      return FALSE;
++  }
++  PSID converted = NULL;
++  if (!ConvertStringSidToSidW(text, &converted))
++    return FALSE;
++  BOOL result = CopySid(*size, sid, converted);
++  *size = GetLengthSid(converted);
++  LocalFree(converted);
++  return result;
++}
++
++inline void SetHeapInformation(HANDLE heap, int info_class, void* info,
++                               SIZE_T length) {
++  typedef BOOL (WINAPI* Function)(HANDLE, int, PVOID, SIZE_T);
++  Function function = reinterpret_cast<Function>(GetProcAddress(
++      GetModuleHandleW(L"kernel32.dll"), "HeapSetInformation"));
++  if (function)
++    function(heap, info_class, info, length);
++}
++
++}  // namespace win2k
++
++#endif
+--- /dev/null
++++ b/net/http/http_auth_util.h
+@@ -0,0 +1,100 @@
++#ifndef NET_HTTP_HTTP_AUTH_UTIL_H_
++#define NET_HTTP_HTTP_AUTH_UTIL_H_
++
++#include <stdio.h>
++#include <string>
++#include <map>
++
++#include "base/md5.h"
++
++namespace net {
++
++typedef std::map<std::string, std::string> AuthParams;
++
++inline std::string AuthLower(std::string text) {
++  for (size_t i = 0; i < text.size(); ++i) {
++    if (text[i] >= 'A' && text[i] <= 'Z')
++      text[i] = static_cast<char>(text[i] + 32);
++  }
++  return text;
++}
++
++inline std::string ParseAuthChallenge(const std::string& challenge,
++                                      AuthParams* params) {
++  size_t i = challenge.find(' ');
++  std::string scheme = AuthLower(challenge.substr(0, i));
++  params->clear();
++  while (i < challenge.size()) {
++    while (i < challenge.size() &&
++           (challenge[i] == ' ' || challenge[i] == ','))
++      ++i;
++    size_t equals = challenge.find('=', i);
++    if (equals == std::string::npos)
++      break;
++    std::string name = AuthLower(challenge.substr(i, equals - i));
++    while (!name.empty() && name[name.size() - 1] == ' ')
++      name.erase(name.size() - 1);
++    std::string value;
++    i = equals + 1;
++    if (i < challenge.size() && challenge[i] == '"') {
++      for (++i; i < challenge.size() && challenge[i] != '"'; ++i) {
++        if (challenge[i] == '\\' && i + 1 < challenge.size())
++          ++i;
++        value += challenge[i];
++      }
++      if (i < challenge.size())
++        ++i;
++    } else {
++      while (i < challenge.size() && challenge[i] != ',')
++        value += challenge[i++];
++    }
++    (*params)[name] = value;
++  }
++  return scheme;
++}
++
++inline std::string AuthQuote(const std::string& text) {
++  std::string out = "\"";
++  for (size_t i = 0; i < text.size(); ++i) {
++    if (text[i] == '\r' || text[i] == '\n')
++      continue;
++    if (text[i] == '"' || text[i] == '\\')
++      out += '\\';
++    out += text[i];
++  }
++  return out + "\"";
++}
++
++inline std::string DigestAuthorization(AuthParams params,
++                                       const std::string& user,
++                                       const std::string& password,
++                                       const std::string& method,
++                                       const std::string& uri,
++                                       const std::string& cnonce) {
++  std::string realm = params["realm"];
++  std::string nonce = params["nonce"];
++  std::string algorithm = params["algorithm"];
++  bool use_qop = AuthLower(params["qop"]).find("auth") != std::string::npos;
++  std::string ha1 = MD5String(user + ":" + realm + ":" + password);
++  if (AuthLower(algorithm) == "md5-sess")
++    ha1 = MD5String(ha1 + ":" + nonce + ":" + cnonce);
++  std::string ha2 = MD5String(method + ":" + uri);
++  std::string response = use_qop ?
++      MD5String(ha1 + ":" + nonce + ":00000001:" + cnonce + ":auth:" + ha2) :
++      MD5String(ha1 + ":" + nonce + ":" + ha2);
++
++  std::string out = "Digest username=" + AuthQuote(user) +
++      ", realm=" + AuthQuote(realm) + ", nonce=" + AuthQuote(nonce) +
++      ", uri=" + AuthQuote(uri) + ", response=\"" + response + "\"";
++  if (!algorithm.empty())
++    out += ", algorithm=" + algorithm;
++  if (params.count("opaque"))
++    out += ", opaque=" + AuthQuote(params["opaque"]);
++  if (use_qop)
++    out += ", qop=auth, nc=00000001, cnonce=\"" + cnonce + "\"";
++  return out;
++}
++
++}  // namespace net
++
++#endif
+--- /dev/null
++++ b/net/proxy/proxy_resolver_win.h
+@@ -0,0 +1,20 @@
++#ifndef NET_PROXY_PROXY_RESOLVER_WIN_H_
++#define NET_PROXY_PROXY_RESOLVER_WIN_H_
++
++#include <string>
++
++#include "net/proxy/proxy_service.h"
++
++namespace net {
++
++class ProxyResolverWin : public ProxyResolver {
++ public:
++  virtual int GetProxyConfig(ProxyConfig* config);
++  virtual int GetProxyForURL(const std::string& query_url,
++                             const std::string& pac_url,
++                             ProxyInfo* results);
++};
++
++}  // namespace net
++
++#endif
+--- /dev/null
++++ b/net/proxy/proxy_resolver_win.cc
+@@ -0,0 +1,49 @@
++#include "net/proxy/proxy_resolver_win.h"
++
++#include <windows.h>
++
++#include "base/string_util.h"
++#include "net/base/net_errors.h"
++
++#pragma comment(lib, "advapi32.lib")
++
++namespace net {
++
++static std::string ReadSetting(HKEY key, const wchar_t* name) {
++  wchar_t value[4096] = {0};
++  DWORD type = 0;
++  DWORD size = sizeof(value) - sizeof(wchar_t);
++  if (RegQueryValueExW(key, name, NULL, &type,
++                       reinterpret_cast<BYTE*>(value), &size) != ERROR_SUCCESS ||
++      type != REG_SZ)
++    return std::string();
++  return WideToUTF8(value);
++}
++
++int ProxyResolverWin::GetProxyConfig(ProxyConfig* config) {
++  HKEY key;
++  if (RegOpenKeyExW(HKEY_CURRENT_USER,
++          L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
++          0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
++    return ERR_FAILED;
++
++  DWORD enabled = 0;
++  DWORD type = 0;
++  DWORD size = sizeof(enabled);
++  if (RegQueryValueExW(key, L"ProxyEnable", NULL, &type,
++                       reinterpret_cast<BYTE*>(&enabled), &size) ==
++          ERROR_SUCCESS && enabled) {
++    config->proxy_server = ReadSetting(key, L"ProxyServer");
++    config->proxy_bypass = ReadSetting(key, L"ProxyOverride");
++  }
++  RegCloseKey(key);
++  return OK;
++}
++
++int ProxyResolverWin::GetProxyForURL(const std::string& query_url,
++                                     const std::string& pac_url,
++                                     ProxyInfo* results) {
++  return ERR_FAILED;
++}
++
++}  // namespace net
