@@ -2409,3 +2409,4 @@
 +  PlatformThread::SetName(thread_name.c_str());
    main_message_loop.set_thread_name(thread_name);
    bool already_running = CreateUniqueChromeEvent();
+ 
