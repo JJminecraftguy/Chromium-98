@@ -2,8 +2,8 @@ I will attempt to get the first public release of chromium to be built by GitHub
 
 Current Project Status\
 Get Running Build - Yes\
-Get Build Stable - 50%, have only has ran on —-no-sandbox mode on windows 11, needs work\
-Windows 2K Compatibility - Possibly, but not tested yet\
+Get Build Stable - Completed\
+Windows 2K Compatibility - Partail, only no sandbox has pages load\
 Windows 98 Compatibility - No
 
 Thanks to Jeremiah Shugrue (jpshugrue) for making Win9XTLS.\
